@@ -2,7 +2,7 @@
 
 With deterministic curves the right is worthless: the remaining swap is worth S_k (s* - s) x annuity, and s* never
 moves. Its value comes from a stochastic borrow fee. Here the stock's fee over the box curve is
-    b_t = b_GC + X_t,   dX = kappa (theta - X) dt + sigma sqrt(X) dW  (+ jumps J ~ Exp(mean mu_J) at rate lam),
+    b_t = b_GC + X_t,   dX = kappa (theta - X) dt + sigma sqrt(X) dW,
 independent of the stock's own Brownian motion (X is the "specialness").
 
 Per unit of stock at a reset a (next reset e = a + delta), the period is worth to the total-return receiver
@@ -10,7 +10,7 @@ Per unit of stock at a reset a (next reset e = a + delta), the period is worth t
 with A(tau, x) = E[exp(-int_0^tau X)] the CIR bond price. The remaining swap at reset k is S_k U_k(X_k) with
     U_k(x) = h_k(x) + c_k E[exp(-int_{t_k}^{t_{k+1}} X) U_{k+1}(X_{k+1}) | X_k = x],
 and a cancellation right turns U_k into max(U_k, 0) (receiver holds it) or min(U_k, 0) (payer holds it), k >= 1.
-Three solvers: closed form (no right), Crank-Nicolson PDE in x (no jumps), Longstaff-Schwartz Monte Carlo.
+Three solvers: closed form (no right), Crank-Nicolson PDE in x, Longstaff-Schwartz Monte Carlo.
 """
 from __future__ import annotations
 
@@ -28,11 +28,9 @@ class CIR:
     kappa: float
     theta: float
     sigma: float
-    lam: float = 0.0      # jump intensity (per year)
-    mu_j: float = 0.0     # mean jump size
 
     def A(self, tau, x):
-        """E[exp(-int_0^tau X) | X_0 = x] without jumps (closed form)."""
+        """E[exp(-int_0^tau X) | X_0 = x] (closed form)."""
         tau = np.asarray(tau, float)
         k, th, s = self.kappa, self.theta, self.sigma
         g = np.sqrt(k * k + 2 * s * s)
@@ -99,7 +97,7 @@ class CancellableTRS:
         return u
 
 
-# ---------------------------------------------------------------- closed form (no cancellation, no jumps)
+# ---------------------------------------------------------------- closed form (no cancellation)
 def value_closed(x: CancellableTRS, m: CIR) -> float:
     t, c, f, _ = x.coeffs()
     out, pref = 0.0, 1.0
@@ -161,7 +159,7 @@ def value_pde(x: CancellableTRS, m: CIR, nx: int = 400, xmax: float | None = Non
 
 # ---------------------------------------------------------------- Longstaff-Schwartz Monte Carlo
 def simulate_cir(m: CIR, n_paths: int, times: np.ndarray, steps_per_period: int, rng: np.random.Generator):
-    """Full-truncation Euler with jumps; returns X at the reset dates and int X over each period (trapezoid)."""
+    """Full-truncation Euler; returns X at the reset dates and int X over each period (trapezoid)."""
     n_per = len(times) - 1
     X = np.full(n_paths, m.x0)
     Xr = np.empty((n_per + 1, n_paths))
@@ -174,10 +172,6 @@ def simulate_cir(m: CIR, n_paths: int, times: np.ndarray, steps_per_period: int,
             Xp = np.maximum(X, 0.0)
             z = rng.standard_normal(n_paths)
             Xn = X + m.kappa * (m.theta - Xp) * dt + m.sigma * np.sqrt(Xp * dt) * z
-            if m.lam > 0:
-                nj = rng.poisson(m.lam * dt, n_paths)
-                jumps = np.where(nj > 0, rng.gamma(np.maximum(nj, 1), m.mu_j), 0.0)
-                Xn = Xn + jumps
             acc += 0.5 * (np.maximum(X, 0) + np.maximum(Xn, 0)) * dt
             X = Xn
         I[k] = acc
@@ -197,11 +191,7 @@ def value_lsmc(x: CancellableTRS, m: CIR, n_paths: int = 100_000, steps_per_peri
 
     def run(npaths, betas=None):
         Xr, I = simulate_cir(m, npaths, t, steps_per_period, rng)
-        if m.lam > 0:
-            # with jumps there is no closed form for A: price the period by its realised killing factor
-            hk = [c[k] * np.exp(-I[k]) - f[k] for k in range(x.n)]
-        else:
-            hk = [c[k] * m.A(x.delta, Xr[k]) - f[k] for k in range(x.n)]
+        hk = [c[k] * m.A(x.delta, Xr[k]) - f[k] for k in range(x.n)]
         V = np.zeros(npaths)        # realised value from k+1 on, seen at t_{k+1}, per unit of S_{k+1}
         fitted = []
         for k in range(x.n - 1, -1, -1):

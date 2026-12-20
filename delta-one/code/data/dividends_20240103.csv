@@ -2,13 +2,13 @@ ticker,amount,next_ex,per_year,note
 AAPL,0.24,2024-02-09,4,last declared quarterly dividend held constant
 MSFT,0.75,2024-02-14,4,last declared quarterly dividend held constant
 JPM,1.05,2024-01-04,4,last declared quarterly dividend held constant
-XOM,0.95,2024-02-14,4,last declared quarterly dividend held constant
+XOM,0.95,2024-02-13,4,last declared quarterly dividend held constant
 KO,0.46,2024-03-14,4,last declared quarterly dividend held constant
 PFE,0.42,2024-01-25,4,last declared quarterly dividend held constant
 VZ,0.665,2024-01-09,4,last declared quarterly dividend held constant
 T,0.2775,2024-01-09,4,last declared quarterly dividend held constant
 INTC,0.125,2024-02-06,4,last declared quarterly dividend held constant
-BAC,0.24,2024-03-01,4,last declared quarterly dividend held constant
+BAC,0.24,2024-02-29,4,last declared quarterly dividend held constant
 NVDA,0.04,2024-03-05,4,last declared quarterly dividend held constant
 AGNC,0.12,2024-01-30,12,last declared monthly dividend held constant
 TSLA,0,,0,no dividend

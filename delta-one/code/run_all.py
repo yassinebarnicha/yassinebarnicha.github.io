@@ -17,7 +17,7 @@ import numpy as np
 from scipy.stats import spearmanr
 
 from deltaone import cancellable as cc
-from deltaone import curves, market, products as pr, risk, seclending as sl, strategies as st, xva
+from deltaone import curves, market, products as pr, risk, seclending as sl
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "rapport" / "data"
@@ -88,8 +88,9 @@ for n in names:
     if n in cache:
         c = cache[n]
         A = lambda k: np.array(c[k], float)
+        used = A("used").astype(bool)
         repos[n] = curves.ImpliedRepo(n, c["spot"], c["spot_adj"], A("T"), A("b_raw"), A("b"), A("b_euro"),
-                                      curves.RepoCurve(A("curve_t"), A("curve_b")), A("orats"))
+                                      curves.repo_curve(A("T"), A("b"), used), A("orats"), A("noise"), used)
     else:
         ch = market.chains(df, n)
         if not ch:
@@ -97,8 +98,8 @@ for n in names:
         repos[n] = curves.implied_repo(ch, box, divs[n])
         ir = repos[n]
         cache[n] = dict(spot=ir.spot, spot_adj=ir.spot_adj, T=ir.T.tolist(), b_raw=ir.b_raw.tolist(), b=ir.b.tolist(),
-                        b_euro=[float(v) for v in ir.b_euro], curve_t=ir.curve.t.tolist(), curve_b=ir.curve.b.tolist(),
-                        orats=ir.orats_residual.tolist())
+                        b_euro=[float(v) for v in ir.b_euro],
+                        orats=ir.orats_residual.tolist(), noise=ir.noise.tolist(), used=ir.used.astype(int).tolist())
     ir = repos[n]
     mk[n] = pr.EquityMarket(n, ir.spot * (1 + ir.spot_adj), ois, box, ir.curve, divs[n])
     print(f"{n:5s} spot adj {ir.spot_adj * 1e4:6.1f} bp  b(1y) {float(ir.curve.avg(1.0)) * 1e4:8.1f} bp")
@@ -116,26 +117,17 @@ for n in repos:
     summary.append(dict(name=n, spot=m.spot, spot_adj_bp=bp(ir.spot_adj), b3m_bp=bp(ir.curve.avg(0.25)), b1y_bp=bp(b1y[n]),
                         fee1y_bp=bp(fee1), repo_ois_1y_bp=bp(m.repo_spread(1.0)), orats_bp=bp(orats), eu_bias_bp=bp(eu),
                         htb=bool(fee1 > 0.01), div_per_year=divs[n].per_year, div_amount=divs[n].amount,
-                        expiries=len(ir.T)))
+                        expiries=len(ir.T), pillars=int(ir.used.sum())))
     rows.append((n, b1y[n], fee1, orats, eu))
-    dat(f"repo_{n}.dat", ["T", "braw", "b", "beuro", "curve", "orats"],
-        list(zip(ir.T, ir.b_raw, ir.b, ir.b_euro, ir.curve.b, ir.orats_residual)))
+    bu = np.where(ir.used, ir.b, np.nan)          # pillars of the curve
+    bx = np.where(ir.used, np.nan, ir.b)          # expiries dropped as too noisy
+    dat(f"repo_{n}.dat", ["T", "braw", "b", "bused", "bdrop", "beuro", "curve", "orats", "noise"],
+        list(zip(ir.T, ir.b_raw, ir.b, bu, bx, ir.b_euro, ir.curve.avg(ir.T), ir.orats_residual, ir.noise)))
 dat("repo_summary.dat", ["name", "b1y", "fee1y", "orats", "eubias"], rows)
 rho = spearmanr([b1y[n] for n in repos], [float(np.median(repos[n].orats_residual)) for n in repos])
 R["repo"] = dict(b_gc_bp=bp(b_gc), n_names=len(repos), n_gc=len(gc_names), spearman_orats=float(rho.statistic),
                  eu_bias_gc_median_bp=bp(np.median([np.nanmedian(repos[n].b_euro - repos[n].b) for n in gc_names])),
                  summary=summary)
-
-# market-only decomposition (research): how well do options alone separate dividends from borrow?
-decomp = []
-for n in ["AAPL", "MSFT", "JPM", "XOM", "KO", "PFE", "VZ", "T", "INTC", "BAC"]:
-    sc = curves.stock_carry(market.chains(df, n), box, steps=200)
-    fit = curves.fit_div_borrow(sc, box)
-    d = divs[n]
-    decomp.append(dict(name=n, fit_amount=fit.amount, fit_first_ex_days=round(fit.first_ex * 365), fit_freq=fit.freq,
-                       fit_borrow_bp=bp(fit.borrow), declared_amount=d.amount, declared_ex_days=round(d.first_ex * 365),
-                       rmse_bp=fit.rmse_bp))
-R["decomposition"] = decomp
 
 # ------------------------------------------------------------------ 4. TRS on a GC name and on a special name
 def trs_block(n, T=1.0, freq=4, alpha=1.0):
@@ -206,10 +198,10 @@ n_c = "CVNA"
 ir = repos[n_c]
 cal = {}
 for sig in [0.2, 0.4, 0.6]:
-    cir, err = cc.fit_cir(ir.T, ir.curve.b, b_gc, sig)
+    cir, err = cc.fit_cir(ir.curve.t, ir.curve.b, b_gc, sig)
     cal[sig] = (cir, err)
 cir, _ = cal[0.4]
-dat("cir_fit.dat", ["T", "fee", "cir"], [(t, b - b_gc, float(cir.avg_fee(t))) for t, b in zip(ir.T, ir.curve.b)])
+dat("cir_fit.dat", ["T", "fee", "cir"], [(t, b - b_gc, float(cir.avg_fee(t))) for t, b in zip(ir.curve.t, ir.curve.b)])
 canc = []
 for sig, (cm, err) in cal.items():
     base = cc.CancellableTRS(2.0, 4, 0.0, None, b_gc, ois, box)
@@ -238,11 +230,6 @@ R["cancellable"]["check_plain"] = dict(closed=cc.value_closed(plain_check, cir),
                                        lsmc=cc.value_lsmc(plain_check, cir, 200_000))
 R["cancellable"]["conv_pde"] = conv_pde
 R["cancellable"]["conv_mc"] = conv_mc
-cj = cc.CIR(cir.x0, cir.kappa, cir.theta, cir.sigma, lam=1.0, mu_j=0.05)
-R["cancellable"]["jumps"] = dict(lam=1.0, mu_j=0.05, receiver=cc.value_lsmc(x, cj, 200_000), plain=cc.value_lsmc(plain_check, cj, 200_000))
-# exercise boundary: specialness above which the receiver terminates, per reset (from the PDE grid)
-_, xs, _ = cc.value_pde(x, cir)
-
 # ------------------------------------------------------------------ 8. securities lending desk
 fee_mkt = {n: max(b1y[n] - b_gc, 0.0) + 0.0025 for n in ["AAPL", "TSLA", "GME", "CVNA", "BYND"]}  # GC fee 25 bp
 book = [sl.TRSTrade("AAPL", True, 200_000), sl.TRSTrade("GME", True, 1_000_000), sl.TRSTrade("CVNA", True, 150_000),
@@ -277,41 +264,9 @@ for n in supply:
                      naive_cost=naive_cost, cost=real_cost, lent_out=a.lent_out if a else 0,
                      lend_fee_bp=bp(a.lend_fee) if a else 0, lend_revenue=lend_rev,
                      limited_street=sum(s for _, s, _ in al.borrowed) if al else 0, limited_fail=al.unfilled if al else 0))
-costs, fails = sl.simulate_borrow_cost(stocks["BYND"], shorts["BYND"] - alloc["BYND"].internal, days=63)
-R["seclending"] = dict(desk=desk, value_limit=5e6,
-                       recall_bynd=dict(p5=bp(np.percentile(costs, 5)), p50=bp(np.percentile(costs, 50)), p95=bp(np.percentile(costs, 95)),
-                                        mean=bp(costs.mean()), fail_prob=float((fails > 0).mean()), locked=bp(alloc["BYND"].street_fee)))
-hist, edges = np.histogram(costs * 1e4, bins=40)
-dat("recall_hist.dat", ["fee_bp", "density"], [(0.5 * (a + b), h / len(costs) / (b - a)) for a, b, h in zip(edges[:-1], edges[1:], hist)])
+R["seclending"] = dict(desk=desk, value_limit=5e6)
 
-# ------------------------------------------------------------------ 9. hedging strategies and taxes (Gabrielli, Pallavicini, Scoleri 2020)
-m = mk["XOM"]
-ws = np.linspace(0, 1, 6)
-rhos = np.linspace(0, 0.15, 7)
-dat("gps_rho.dat", ["rhoB"] + [f"w{w:.1f}" for w in ws],
-    [(rb, *[bp(st.par_spread(m, 1.0, 4, st.Strategy(w=w, rho_B=rb))) for w in ws]) for rb in rhos])
-dat("gps_w.dat", ["w"] + [f"r{int(rb * 100)}" for rb in [0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30]],
-    [(w, *[bp(st.par_spread(m, 1.0, 4, st.Strategy(w=w, rho_B=rb))) for rb in [0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30]])
-     for w in np.linspace(0, 1, 11)])
-gps_rows = []
-for n in ["AAPL", "XOM", "JPM", "CVNA", "GME", "BYND"]:
-    mm = mk[n]
-    fee = max(b1y[n] - b_gc, 0.0)
-    # stock-lending hedge earning the option-implied fee, no tax, no haircut, collateral at OIS: the market case
-    sl_mkt = st.Strategy(w=1.0, f_spread=0.0, haircut=0.0, fee=fee, rho_B=0.0, rho_I=0.0, tau=0.0)
-    gps_rows.append(dict(name=n, market_par_bp=bp(pr.par_spread(mm, 1.0, 4)), fee_bp=bp(fee),
-                         sl_market_bp=bp(st.par_spread(mm, 1.0, 4, sl_mkt)),
-                         bh_bp=bp(st.par_spread(mm, 1.0, 4, st.Strategy(w=0.0, tau=0.0))),
-                         bh_ftt_bp=bp(st.par_spread(mm, 1.0, 4, st.Strategy(w=0.0, tau=0.003))),
-                         detail=st.par_spread(mm, 1.0, 4, st.Strategy(w=0.5, rho_B=0.05), detail=True)))
-R["strategies"] = dict(name="XOM", rows=gps_rows)
-
-# ------------------------------------------------------------------ 10. collateral and valuation adjustments (Lou 2018)
-xin = xva.XVAInputs()
-R["xva"] = dict(inputs=xin.__dict__, table=xva.table(xin), checks={k: list(v) for k, v in xva.checks(xin).items()},
-                convergence=[(nn, xva.solve(xin, True, "csa", nS=nn, nt=nn)["v"] - xva.v_full_csa(xin, True)) for nn in [100, 200, 400, 800, 1600]])
-
-# ------------------------------------------------------------------ 11. web data
+# ------------------------------------------------------------------ 9. web data
 def curve_js(c):
     return dict(t=[round(float(v), 6) for v in c.t], z=[round(float(v), 8) for v in c.z])
 
@@ -328,6 +283,8 @@ for n in repos:
                            repo=dict(t=[round(float(v), 5) for v in ir.curve.t], b=[round(float(v), 6) for v in ir.curve.b]),
                            b_raw=[round(float(v), 6) for v in ir.b_raw], b_euro=[round(float(v), 6) if np.isfinite(v) else None for v in ir.b_euro],
                            orats=[round(float(v), 6) for v in ir.orats_residual],
+                           T=[round(float(v), 5) for v in ir.T], b=[round(float(v), 6) for v in ir.b],
+                           noise=[round(float(v), 6) for v in ir.noise], used=[int(v) for v in ir.used],
                            div=dict(amount=d.amount, first=round(d.first_ex, 6), per_year=d.per_year))
 web["cir"] = {str(s): dict(x0=c.x0, kappa=c.kappa, theta=c.theta, sigma=c.sigma) for s, (c, _) in cal.items()}
 web["cancellable_name"] = n_c

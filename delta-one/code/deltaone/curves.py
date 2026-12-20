@@ -181,58 +181,6 @@ def index_carry(chs: list[Chain], disc: ZeroCurve) -> IndexCarry:
 
 # ---------------------------------------------------------------- single stocks: de-Americanised carry
 @dataclass
-class StockCarry:
-    ticker: str
-    spot: float
-    T: np.ndarray
-    y_amer: np.ndarray       # net carry from the American tree
-    y_euro: np.ndarray       # net carry from European parity (biased by the early-exercise premium)
-    F: np.ndarray
-    orats_residual: np.ndarray
-
-
-def implied_carry_american(ch: Chain, r: float, steps: int = 300, nk: int = 3) -> tuple[float, float]:
-    S = ch.spot
-    Fguess = S * np.exp(r * ch.T)
-    idx = np.argsort(np.abs(ch.K - Fguess))[:nk]
-    ys_a, ys_e = [], []
-    for i in idx:
-        K, target, sig = ch.K[i], ch.c_mid[i] - ch.p_mid[i], ch.vol[i]
-        if not (sig > 0):
-            continue
-        # European parity: C - P = S e^{-yT} - K e^{-rT}
-        x = (target + K * np.exp(-r * ch.T)) / S
-        if x > 0:
-            ys_e.append(-np.log(x) / ch.T)
-
-        def g(y):
-            c = crr_american(S, K, ch.T, r, y, sig, steps, True)
-            p = crr_american(S, K, ch.T, r, y, sig, steps, False)
-            return c - p - target
-        try:
-            ys_a.append(brentq(g, -0.5, 3.0, xtol=1e-7))
-        except ValueError:
-            pass
-    return (float(np.median(ys_a)) if ys_a else np.nan, float(np.median(ys_e)) if ys_e else np.nan)
-
-
-def stock_carry(chs: list[Chain], disc: ZeroCurve, tmax: float = 2.1, steps: int = 300) -> StockCarry:
-    T, ya, ye, res = [], [], [], []
-    for c in chs:
-        if c.T > tmax:
-            continue
-        r = float(disc.zero(c.T))
-        a, e = implied_carry_american(c, r, steps)
-        if np.isfinite(a):
-            T.append(c.T); ya.append(a); ye.append(e); res.append(c.orats_residual)
-    T, ya, ye, res = map(np.array, (T, ya, ye, res))
-    S = chs[0].spot
-    F = S * np.exp((disc.zero(T) - ya) * T)
-    return StockCarry(chs[0].ticker, S, T, ya, ye, F, res)
-
-
-# ---------------------------------------------------------------- dividends as an input, implied repo
-@dataclass
 class DividendSchedule:
     """Cash dividends: the last declared amount held constant, every 1/per_year years from the next ex-date."""
     amount: float = 0.0
@@ -281,7 +229,8 @@ class RepoCurve:
     def avg(self, T):
         T = np.asarray(T, float)
         bt = np.interp(T, self.t, self.b * self.t, left=np.nan)
-        return np.where(T <= self.t[0], self.b[0], bt / np.maximum(T, 1e-12))
+        # flat before the first pillar and after the last one
+        return np.where(T <= self.t[0], self.b[0], np.where(T >= self.t[-1], self.b[-1], bt / np.maximum(T, 1e-12)))
 
     def factor(self, T):
         """exp(-int_0^T b): the reduction of the forward due to the borrow fee."""
@@ -308,6 +257,8 @@ class ImpliedRepo:
     b_euro: np.ndarray       # European parity (no early-exercise correction), after the spot correction
     curve: RepoCurve
     orats_residual: np.ndarray
+    noise: np.ndarray        # half bid-ask of the at-the-money C - P over S T: how far b can move inside the quotes
+    used: np.ndarray         # expiries kept as pillars of the curve (noise small enough)
 
 
 def _implied_b(ch: Chain, S: float, r: float, divs, steps: int, nk: int = 3) -> tuple[float, float]:
@@ -334,13 +285,37 @@ def _implied_b(ch: Chain, S: float, r: float, divs, steps: int, nk: int = 3) -> 
     return (float(np.median(ba)) if ba else np.nan, float(np.median(be)) if be else np.nan)
 
 
+def noise_band(ch: Chain, S: float) -> float:
+    """Half the bid-ask spread of the at-the-money call minus put, divided by S T.
+
+    Moving the borrow b by this amount moves the model C - P by about half its bid-ask spread: any b inside the band
+    reprices the quotes, so b is only known to within it. The band grows like 1 / T at short maturities."""
+    k = int(np.argmin(np.abs(ch.K - S)))
+    return float(0.5 * (ch.c_spr[k] + ch.p_spr[k]) / (S * ch.T))
+
+
+def repo_curve(T: np.ndarray, b: np.ndarray, used: np.ndarray) -> RepoCurve:
+    """Curve on the kept expiries, smoothed by a running median of three (of the first and last three at the ends)."""
+    Tu, bu = T[used], b[used]
+    bs = bu.copy()
+    for i in range(len(bu)):
+        lo = min(max(i - 1, 0), max(len(bu) - 3, 0))
+        bs[i] = np.median(bu[lo:lo + 3])
+    return RepoCurve(Tu, bs)
+
+
 def implied_repo(chs: list[Chain], disc: ZeroCurve, divs: DividendSchedule, tmax: float = 2.1, steps: int = 250,
-                 spot_window: float = 0.5) -> ImpliedRepo:
+                 spot_window: float = 0.5, max_noise: float = 0.005, noise_mult: float = 2.0) -> ImpliedRepo:
     """Borrow fee b(T) implied by American calls and puts near the money, dividends being an input.
 
     The option quotes and the stock price are not synchronous: a relative spot gap delta moves the implied b by
     about delta / T. A first pass with the quoted spot, then the regression b(T) T = b T - delta on the expiries
     below spot_window gives delta, and the second pass uses the corrected spot.
+
+    The noise band of an expiry grows like 1 / T. An expiry becomes a pillar of the curve unless its band exceeds both
+    max_noise (50 bp) and noise_mult times the typical band of the name (median over the expiries beyond three months):
+    this drops the short expiries where the band explodes, on liquid names and on wide-spread specials alike. The dropped
+    expiries stay in the output, marked unused.
     """
     S = chs[0].spot
     cf = divs.cashflows(tmax + 0.5)
@@ -366,86 +341,14 @@ def implied_repo(chs: list[Chain], disc: ZeroCurve, divs: DividendSchedule, tmax
     second = run(S * (1 + delta))
     ok = np.isfinite(second[:, 0])
     T, b, be = T[ok], second[ok, 0], second[ok, 1]
-    # light smoothing: running median of three, then the curve keeps every expiry as a pillar
-    bs = b.copy()
-    for i in range(1, len(b) - 1):
-        bs[i] = np.median(b[i - 1:i + 2])
-    return ImpliedRepo(chs[0].ticker, S, delta, T, first[ok, 0], b, be, RepoCurve(T, bs),
-                       np.array([c.orats_residual for c in sel])[ok])
+    noise = np.array([noise_band(c, S) for c in sel])[ok]
+    typical = np.median(noise[T >= 0.25]) if (T >= 0.25).any() else np.median(noise)
+    used = noise <= max(max_noise, noise_mult * typical)
+    if used.sum() < 3:                      # keep at least the three least noisy expiries
+        used = np.zeros_like(used)
+        used[np.argsort(noise)[:3]] = True
+    return ImpliedRepo(chs[0].ticker, S, delta, T, first[ok, 0], b, be, repo_curve(T, b, used),
+                       np.array([c.orats_residual for c in sel])[ok], noise, used)
 
 
 # ---------------------------------------------------------------- dividend / borrow decomposition (market only)
-@dataclass
-class DivBorrowFit:
-    ticker: str
-    freq: int                # dividends per year (0 = none)
-    amount: float            # cash amount per dividend
-    first_ex: float          # first ex-date (years from valuation)
-    borrow: float            # flat borrow fee (continuously compounded), relative to the discount curve
-    rmse_bp: float           # fit error on the net carry, in basis points
-    bic: float
-    spot_adj: float = 0.0    # relative gap between the parity-implied spot and the quoted stock price
-
-    def ex_dates(self, tmax: float) -> np.ndarray:
-        if self.freq == 0 or self.amount <= 0:
-            return np.array([])
-        return np.arange(self.first_ex, tmax + 1e-12, 1.0 / self.freq)
-
-    def pv_div(self, T, disc: ZeroCurve):
-        T = np.atleast_1d(np.asarray(T, float))
-        out = np.zeros_like(T)
-        for t in self.ex_dates(float(T.max()) if T.size else 0.0):
-            out += np.where(T >= t, self.amount * disc.df(t), 0.0)
-        return out
-
-    @property
-    def spot_factor(self) -> float:
-        return 1.0 + self.spot_adj
-
-    def forward(self, S, T, disc: ZeroCurve):
-        """Forward of the stock quoted at S: (S' - PV dividends) / DF e^{-b T}, with S' the parity-implied spot."""
-        T = np.asarray(T, float)
-        return (S * self.spot_factor - self.pv_div(T, disc)) / disc.df(T) * np.exp(-self.borrow * T)
-
-
-def fit_div_borrow(sc: StockCarry, disc: ZeroCurve, freqs=(0, 4, 12), spot_prior: float = 10e-4,
-                   tmax: float = 1.1) -> DivBorrowFit:
-    """Least squares on the net carry y(T)T = -ln(DF F / S).
-
-    Parameters: relative spot gap delta (the option quotes and the stock price are not synchronous: an error of
-    delta on the spot moves the carry by delta/T, visible at short maturities), dividend amount d >= 0, flat borrow
-    b, first ex-date on a daily grid. The frequency (none, quarterly, monthly) is chosen by BIC.
-    A dividend going ex tomorrow and a spot gap are the same thing for the forwards, so delta gets a Gaussian prior
-    of width spot_prior (10 bp: the asynchrony of a close-to-close snapshot). Maturities beyond tmax are left out:
-    there the continuous-yield tree misprices the early exercise around discrete dividends.
-    """
-    keep = sc.T <= tmax
-    T, S = sc.T[keep], sc.spot
-    target = -np.log(disc.df(T) * sc.F[keep] / S)   # = y(T) T
-    w = 1.0 / np.maximum(T, 0.02)                    # equal weight per unit of carry rate
-    best = None
-    n = len(T)
-    for f in freqs:
-        phases = [0.0] if f == 0 else np.arange(1, int(365 / f) + 1) / 365.0
-        for ph in phases:
-            def model(p):
-                dl, d, b = p
-                fit = DivBorrowFit(sc.ticker, f, d, ph, b, 0, 0, dl)
-                return -np.log((S * (1 + dl) - fit.pv_div(T, disc)) / S) + b * T
-
-            def res(p):
-                # prior on delta, scaled as one more observation with a 20 bp carry noise
-                return np.append((model(p) - target) * w, p[0] / spot_prior * 20e-4)
-            if f == 0:
-                p = least_squares(lambda q: res([q[0], 0.0, q[1]]), x0=[0.0, 0.0]).x
-                p = np.array([p[0], 0.0, p[1]])
-            else:
-                p = least_squares(res, x0=[0.0, 0.005 * S, 0.0], bounds=([-0.05, 0.0, -0.5], [0.05, 0.2 * S, 3.0])).x
-            sse = float(np.sum(res(p) ** 2))
-            k = 2 if f == 0 else 4
-            bic = n * np.log(max(sse, 1e-300) / n) + k * np.log(n)
-            rm = float(np.sqrt(np.mean(((model(p) - target) / T) ** 2)) * 1e4)
-            cand = DivBorrowFit(sc.ticker, f, float(p[1]), float(ph), float(p[2]), rm, float(bic), float(p[0]))
-            if best is None or cand.bic < best.bic:
-                best = cand
-    return best

@@ -228,8 +228,7 @@ const D1 = (() => {
   function rng(seed) {
     let s = (seed >>> 0) || 1, spare = null;
     const u = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return (s + 0.5) / 4294967296; };
-    return {u, n: () => { if (spare !== null) { const z = spare; spare = null; return z; } const r = Math.sqrt(-2 * Math.log(u())), t = 2 * Math.PI * u(); spare = r * Math.sin(t); return r * Math.cos(t); },
-      poisson: lam => { let k = 0, p = Math.exp(-lam), sP = p; const x = u(); while (x > sP) { k++; p *= lam / k; sP += p; } return k; }};
+    return {u, n: () => { if (spare !== null) { const z = spare; spare = null; return z; } const r = Math.sqrt(-2 * Math.log(u())), t = 2 * Math.PI * u(); spare = r * Math.sin(t); return r * Math.cos(t); }};
   }
   function cancLSMC(c, p, npaths = 20000, spp = 20, seed = 7) {
     const K = cancCoeffs(c), R = rng(seed);
@@ -242,7 +241,6 @@ const D1 = (() => {
           for (let j = 0; j < spp; j++) {
             const xp = Math.max(x, 0);
             let xn = x + p.kappa * (p.theta - xp) * dt + p.sigma * Math.sqrt(xp * dt) * R.n();
-            if (p.lam > 0) { const nj = R.poisson(p.lam * dt); for (let q = 0; q < nj; q++) xn += -p.mu_j * Math.log(R.u()); }
             acc += 0.5 * (Math.max(x, 0) + Math.max(xn, 0)) * dt; x = xn;
           }
           I[k][i] = acc; X[k + 1][i] = Math.max(x, 0);
@@ -254,7 +252,7 @@ const D1 = (() => {
       const {X, I} = sim(np), fitted = [];
       let V = new Float64Array(np);
       for (let k = K.n - 1; k >= 0; k--) {
-        const hk = Float64Array.from(X[k], (x, i) => p.lam > 0 ? K.c[k] * Math.exp(-I[k][i]) - K.f[k] : K.c[k] * cirA(K.d, x, p) - K.f[k]);
+        const hk = Float64Array.from(X[k], (x, i) => K.c[k] * cirA(K.d, x, p) - K.f[k]);
         const tot = Float64Array.from(V, (v, i) => hk[i] + K.c[k] * Math.exp(-I[k][i]) * v);
         if (k >= 1 && c.holder) {
           const sc = Math.max(p.theta, 1e-3);
@@ -322,86 +320,7 @@ const D1 = (() => {
     return out;
   }
 
-  // ---------------------------------------------------------------- hedging strategy and taxes (Gabrielli, Pallavicini, Scoleri 2020)
-  const Phi = x => {   // normal cdf (Hart / West, double precision)
-    const z = Math.abs(x); let p;
-    if (z > 37) p = 0;
-    else {
-      const e = Math.exp(-z * z / 2);
-      if (z < 7.07106781186547) {
-        const n = ((((((0.0352624965998911 * z + 0.700383064443688) * z + 6.37396220353165) * z + 33.912866078383) * z + 112.079291497871) * z + 221.213596169931) * z + 220.206867912376);
-        const d = (((((((0.0883883476483184 * z + 1.75566716318264) * z + 16.064177579207) * z + 86.7807322029461) * z + 296.564248779674) * z + 637.333633378831) * z + 793.826512519948) * z + 440.413735824752);
-        p = e * n / d;
-      } else p = e / (z + 1 / (z + 2 / (z + 3 / (z + 4 / (z + 0.65))))) / 2.506628274631;
-    }
-    return x > 0 ? 1 - p : p;
-  };
-  // s: {w, fSpread, haircut, fee, rhoB, rhoI, rhoT, tau, sigma}; same formula as code/deltaone/strategies.py
-  function gpsPar(m, T, freq, s) {
-    const c = t => m.ois.zero(Math.max(t, 1e-8));
-    const zBH = t => c(t) + s.fSpread, zSL = t => -s.haircut * (c(t) + s.fSpread) + (1 + s.haircut) * c(t) - s.fee;
-    const z = t => s.w * zSL(t) + (1 - s.w) * zBH(t), rho = s.w * s.rhoB + (1 - s.w) * s.rhoI;
-    const Py = t => Math.exp(-c(t) * t), Pz = t => Math.exp(-z(t) * t);
-    const n = Math.round(T * freq), ts = Array.from({length: n + 1}, (_, i) => i / freq);
-    let ann = 0, carry = 0, flt = 0, divq = 0, puts = 0;
-    for (let i = 1; i <= n; i++) { const a = ts[i - 1], e = ts[i]; ann += (e - a) * Py(e); carry += Py(e) * (Pz(a) / Pz(e) - 1); flt += Py(e) * (Py(a) / Py(e) - 1); }
-    for (const [tk, D] of m.divs.cashflows(T)) {
-      let i = ts.findIndex(t => t >= tk); if (i < 1) i = 1;
-      const a = ts[i - 1], e = ts[i], Fa = a <= 0 ? m.spot : m.forward(a);
-      const eInv = Math.exp(s.sigma * s.sigma * a) / Fa, roll = (Py(e) / Pz(e)) / (Py(tk) / Pz(tk));
-      divq += Py(tk) * D * eInv * (1 - s.rhoT - (1 - rho) * roll);
-    }
-    for (let i = 2; i <= n; i++) {
-      const a = ts[i - 1], e = ts[i], g = m.forward(e) / m.forward(a), v = s.sigma * Math.sqrt(e - a), d1 = (Math.log(g) + 0.5 * v * v) / v;
-      puts += Py(e) * (Phi(-(d1 - v)) - g * Phi(-d1));
-    }
-    const tobin = s.tau * (1 + puts);
-    return {K: (carry - flt + divq + tobin) / ann, carry: (carry - flt) / ann, dividends: divq / ann, tobin: tobin / ann, rho};
-  }
-
-  // ---------------------------------------------------------------- collateral and valuation adjustments (Lou 2018)
-  // x: {S0, M0, sigma, T, r, rs, q, rf, rb, rc, sb, sc}; coll: "csa" | "none" | "margin"; same scheme as code/deltaone/xva.py
-  function xvaFullCSA(x, payer, S = x.S0, t = 0) {
-    const tau = x.T - t, v = (x.M0 * x.rf * x.T + x.S0) * Math.exp(-x.r * tau) - S * Math.exp((x.rs - x.r - x.q) * tau);
-    return payer ? v : -v;
-  }
-  function xvaSolve(x, payer, coll, nS = 300, nt = 300, width = 6) {
-    const z0 = Math.log(x.S0), sd = x.sigma * Math.sqrt(x.T), n = nS + 1, h = 2 * width * sd / nS, dt = x.T / nt;
-    const zs = Float64Array.from({length: n}, (_, i) => z0 - width * sd + i * h), S = zs.map(Math.exp);
-    const mu = x.rs - x.q - 0.5 * x.sigma ** 2, a = 0.5 * x.sigma ** 2 / h ** 2 - mu / (2 * h), c = 0.5 * x.sigma ** 2 / h ** 2 + mu / (2 * h), b = -(x.sigma ** 2) / h ** 2;
-    const sg = payer ? 1 : -1;
-    const L = (t, V) => coll === "csa" ? V : coll === "none" ? new Float64Array(n) : S.map(s => sg * (x.S0 - s + x.rf * x.M0 * t));
-    const step = (V, kill, s0, s1) => {   // CN step back for V_t + A V - kill V + src = 0; linear in ln S at both edges
-      const rhs = new Float64Array(n), lo = -0.5 * dt * a, up = -0.5 * dt * c;
-      for (let i = 1; i < n - 1; i++) rhs[i] = V[i] + 0.5 * dt * (a * V[i - 1] + b * V[i] + c * V[i + 1] - kill[i] * V[i]) + 0.5 * dt * (s0[i] + s1[i]);
-      const sub = new Float64Array(n), dia = new Float64Array(n), sup = new Float64Array(n);
-      for (let i = 1; i < n - 1; i++) { sub[i] = lo; dia[i] = 1 + 0.5 * dt * (-b + kill[i]); sup[i] = up; }
-      // V0 - 2 V1 + V2 = 0, with V2 eliminated through row 1 (and symmetrically at the top)
-      let f = 1 / sup[1]; dia[0] = 1 - f * sub[1]; sup[0] = -2 - f * dia[1]; rhs[0] = -f * rhs[1];
-      f = 1 / sub[n - 2]; dia[n - 1] = 1 - f * sup[n - 2]; sub[n - 1] = -2 - f * dia[n - 2]; rhs[n - 1] = -f * rhs[n - 2];
-      return thomas(sub, dia, sup, rhs);
-    };
-    let V = S.map(s => sg * (x.M0 * x.rf * x.T - (s - x.S0)));
-    const U = [0, 1, 2, 3].map(() => new Float64Array(n)), mb = x.rb - x.r - x.sb, mc = x.rc - x.r - x.sc, zero = new Float64Array(n);
-    for (let k = nt; k > 0; k--) {
-      const t = k * dt, Lt = L(t, V), pos = V.map((v, i) => v - Lt[i] > 0), rw = pos.map(p => p ? x.rc : x.rb);
-      let Vn;
-      if (coll === "csa") Vn = step(V, new Float64Array(n).fill(x.r), zero, zero);
-      else if (coll === "none") Vn = step(V, rw, zero, zero);
-      else { const L1 = L(t - dt, V); Vn = step(V, rw, rw.map((r, i) => (r - x.r) * Lt[i]), rw.map((r, i) => (r - x.r) * L1[i])); }
-      if (coll !== "csa") {
-        const L1 = L(t - dt, Vn), w0 = S.map((s, i) => xvaFullCSA(x, payer, s, t) - Lt[i]), w1 = S.map((s, i) => xvaFullCSA(x, payer, s, t - dt) - L1[i]);
-        const rates = [p => p ? x.sc : 0, p => p ? 0 : -x.sb, p => p ? mc : 0, p => p ? 0 : -mb];
-        rates.forEach((fr, j) => { const r = pos.map(fr); U[j] = step(U[j], rw, r.map((v, i) => v * w0[i]), r.map((v, i) => v * w1[i])); });
-      }
-      V = Vn;
-    }
-    const at = arr => interp(z0, Array.from(zs), Array.from(arr));
-    return {v: at(V), vstar: xvaFullCSA(x, payer), cva: at(U[0]), dva: at(U[1]), cfa: at(U[2]), dfa: at(U[3])};
-  }
-
   return {ZeroCurve, RepoCurve, Dividends, Market, marketFrom, priceTRS, parSpread, parApprox, greeks, buckets, scenarios, SCENARIOS,
-    impliedRepoFromFutures, cirA, cancClosed, cancPDE, cancLSMC, cancFair, cancAnnuity, feeCurve, allocate, interp, rng,
-    Phi, gpsPar, xvaFullCSA, xvaSolve};
+    impliedRepoFromFutures, cirA, cancClosed, cancPDE, cancLSMC, cancFair, cancAnnuity, feeCurve, allocate, interp, rng};
 })();
 if (typeof module !== "undefined") module.exports = D1;

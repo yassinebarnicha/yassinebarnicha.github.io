@@ -14,7 +14,6 @@ from scipy.stats import norm
 from deltaone import cancellable as cc
 from deltaone import products as pr
 from deltaone import seclending as sl
-from deltaone import xva
 from deltaone.american import crr_american, crr_american_escrowed
 from deltaone.curves import DividendSchedule, RepoCurve, ZeroCurve
 
@@ -116,17 +115,6 @@ def test_rights_have_the_right_sign(canc):
     rec = cc.value_pde(cc.CancellableTRS(2.0, 4, s, "receiver", -0.002, ois, box), m)[0]
     pay = cc.value_pde(cc.CancellableTRS(2.0, 4, s, "payer", -0.002, ois, box), m)[0]
     assert rec > 0 > pay
-
-
-# ---------------------------------------------------------------- collateral and adjustments
-def test_xva_solver_against_exact_cases():
-    for k, (a, b) in xva.checks(nS=800, nt=800).items():
-        assert abs(a - b) < 1e-4, k
-
-
-def test_adjustments_add_up():
-    r = xva.solve(xva.XVAInputs(), True, "none", nS=400, nt=400)
-    assert abs((r["vstar"] - r["v"]) - (r["cva"] - r["dva"] + r["cfa"] - r["dfa"])) < 2e-3
 
 
 # ---------------------------------------------------------------- securities lending

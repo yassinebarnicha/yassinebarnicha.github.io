@@ -257,7 +257,7 @@ footer .page{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
       <a class="btn plein" href="calibration-btc-svjd/">BTC option calibration</a>
       <a class="btn plein" href="swaptions-hjm/">HJM Bermudan swaptions</a>
       <a class="btn plein" href="options-lookback/">Lookback options</a>
-      <a class="btn plein" href="delta-one/">Delta One: repo and TRS</a>
+      <a class="btn plein" href="delta-one/">Equity total return swaps</a>
       <a class="btn creux" href="#parcours">Background</a>
       <a class="btn creux" href="https://www.linkedin.com/in/mohammed-yassine-barnicha-855587280/">LinkedIn</a>
       <a class="btn creux" href="https://github.com/yassinebarnicha">GitHub</a>
@@ -345,10 +345,10 @@ footer .page{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
           <p>Both C++ engines (exact Brownian bridge, time stepping with BGK) in JavaScript; constant Δ at issue; seasoned options.</p>
           <span class="ouvrir">Open</span></div></a>
       <a class="app" href="delta-one/">
-        <img src="img/delta-one.webp" width="900" height="579" loading="lazy" alt="Delta One pricer: total return swap, Greeks and scenarios">
-        <div class="corps"><h3>Delta One: repo curves, TRS and securities lending</h3>
-          <p>Implied repo of 29 stocks from American options; TRS, futures, baskets and cancellable swaps; securities-lending book;
-            hedge, taxes and collateral.</p>
+        <img src="img/delta-one.webp" width="900" height="579" loading="lazy" alt="Equity total return swap pricer: Greeks and scenarios">
+        <div class="corps"><h3>Equity total return swaps</h3>
+          <p>Repo curves of 29 stocks from American options; TRS pricing explained step by step; futures, baskets and cancellable
+            swaps; the securities-lending book.</p>
           <span class="ouvrir">Open</span></div></a>
     </div>
   </div>
@@ -493,17 +493,15 @@ footer .page{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
 
       <article class="carte">
         <p class="langue">Python · QuantLib · JavaScript</p>
-        <h3>Delta One: repo curves, total return swaps and securities lending</h3>
-        <p>An equity financing desk built from the option market of 3 January 2024 (ORATS, 34 underlyings), usable online.</p>
+        <h3>Equity total return swaps: repo curves, pricing and risk</h3>
+        <p>How a TRS is priced, explained step by step, on curves built from the option market of 3 January 2024 (ORATS, 34 underlyings), usable online.</p>
         <ul>
-          <li>Discount curve from SPX box spreads; implied repo of 29 stocks by inverting American options on trees with escrowed
-            dividends, corrected for spot asynchrony: general collateral at about 57 bp over OIS, specials up to 53 %.</li>
-          <li>TRS with resets (checked against QuantLib to 10<sup>−10</sup>), futures and the futures–TRS basis, basket swaps; Greeks,
-            bucketed repo, OIS and dividend risk, scenarios.</li>
+          <li>Discount curve from SPX box spreads; repo curves of 29 stocks by inverting American options on binomial trees: general
+            collateral about 57 bp over OIS, specials up to 53 %.</li>
+          <li>TRS with resets, after Lou's pricing principle (the stock grows at the repo rate, discounting at OIS), checked against
+            QuantLib to 10<sup>−10</sup>; futures and baskets; Greeks and scenarios.</li>
           <li>Cancellable TRS on a CIR specialness: closed form, Crank–Nicolson PDE and Longstaff–Schwartz agree.</li>
-          <li>Securities-lending book with inventory, netting and a linear programme for the borrow; recall simulation.</li>
-          <li>Spread by hedging strategy and taxes (Gabrielli–Pallavicini–Scoleri); TRS without collateral and their xVA (Lou):
-            his published table reproduced, at a volatility of 25 % rather than the 50 % stated.</li>
+          <li>The securities-lending book behind the swaps: netting, inventory, borrow allocation.</li>
         </ul>
         <div class="liens"><a href="delta-one/">Open the application</a><a href="delta-one/rapport/report.pdf">Report (PDF)</a><a href="delta-one/#code">Code →</a></div>
       </article>

@@ -163,33 +163,3 @@ def hedge_needs(trades: list[TRSTrade]) -> tuple[dict[str, float], dict[str, flo
     longs = {n: v for n, v in net.items() if v > 0}
     shorts = {n: -v for n, v in net.items() if v < 0}
     return longs, shorts
-
-
-# ---------------------------------------------------------------- recalls and fee shocks (Monte Carlo)
-def simulate_borrow_cost(stock: Stock, borrow: float, days: int = 63, recall_prob: float = 0.01,
-                         fee_vol: float = 0.6, n_paths: int = 20_000, seed: int = 3, fail_cost: float = 5.0):
-    """Cost over `days` of keeping `borrow` shares borrowed when a lender may recall each day.
-
-    The market utilisation follows a mean-reverting log-odds process (daily vol fee_vol/sqrt(252)); a recall
-    forces a re-borrow at the day's marginal fee, or a buy-in at fail_cost if the supply is exhausted. Returns the
-    distribution of the annualised fee actually paid.
-    """
-    rng = np.random.default_rng(seed)
-    u0 = stock.on_loan / stock.lendable
-    z = np.full(n_paths, np.log(u0 / (1 - u0)))
-    z_bar = z.copy()
-    locked = np.full(n_paths, float(stock.fee_curve(u0 + 0.5 * borrow / stock.lendable)))
-    cost = np.zeros(n_paths)
-    fails = np.zeros(n_paths)
-    dt = 1 / 252
-    for _ in range(days):
-        z = z + 3.0 * (z_bar - z) * dt + fee_vol * np.sqrt(dt) * rng.standard_normal(n_paths)
-        u = 1 / (1 + np.exp(-z))
-        recall = rng.random(n_paths) < recall_prob
-        room = stock.lendable * (1 - u) >= borrow
-        new_fee = stock.fee_curve(np.minimum(u + borrow / stock.lendable, 0.995))
-        locked = np.where(recall & room, new_fee, locked)
-        fails += recall & ~room
-        locked = np.where(recall & ~room, fail_cost, locked)
-        cost += locked * dt
-    return cost / (days * dt), fails
