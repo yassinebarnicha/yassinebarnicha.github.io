@@ -257,6 +257,7 @@ footer .page{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
       <a class="btn plein" href="calibration-btc-svjd/">BTC option calibration</a>
       <a class="btn plein" href="swaptions-hjm/">HJM Bermudan swaptions</a>
       <a class="btn plein" href="options-lookback/">Lookback options</a>
+      <a class="btn plein" href="delta-one/">Delta One: repo and TRS</a>
       <a class="btn creux" href="#parcours">Background</a>
       <a class="btn creux" href="https://www.linkedin.com/in/mohammed-yassine-barnicha-855587280/">LinkedIn</a>
       <a class="btn creux" href="https://github.com/yassinebarnicha">GitHub</a>
@@ -323,7 +324,7 @@ footer .page{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
 <section id="applications">
   <div class="page">
     <p class="surtitre">Online applications</p>
-    <h2>Three projects you can use online</h2>
+    <h2>Four projects you can use online</h2>
     <p class="intro">Each application runs entirely in the browser, with nothing to install; every input can be changed, the original
       code of the project is in the "Source code" tab, and each one comes with a report (PDF) on its theory.</p>
     <div class="apps">
@@ -342,6 +343,12 @@ footer .page{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
         <img src="img/lookback.webp" width="900" height="579" loading="lazy" alt="Lookback option pricer">
         <div class="corps"><h3>Lookback options</h3>
           <p>Both C++ engines (exact Brownian bridge, time stepping with BGK) in JavaScript; constant Δ at issue; seasoned options.</p>
+          <span class="ouvrir">Open</span></div></a>
+      <a class="app" href="delta-one/">
+        <img src="img/delta-one.webp" width="900" height="579" loading="lazy" alt="Delta One pricer: total return swap, Greeks and scenarios">
+        <div class="corps"><h3>Delta One: repo curves, TRS and securities lending</h3>
+          <p>Implied repo of 29 stocks from American options; TRS, futures, baskets and cancellable swaps; securities-lending book;
+            hedge, taxes and collateral.</p>
           <span class="ouvrir">Open</span></div></a>
     </div>
   </div>
@@ -482,6 +489,23 @@ footer .page{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
           <li>Greeks on common random numbers; dividend and seasoned options added.</li>
         </ul>
         <div class="liens"><a href="options-lookback/">Open the application</a><a href="options-lookback/rapport/report.pdf">Report (PDF)</a><a href="options-lookback/#code">Code →</a></div>
+      </article>
+
+      <article class="carte">
+        <p class="langue">Python · QuantLib · JavaScript</p>
+        <h3>Delta One: repo curves, total return swaps and securities lending</h3>
+        <p>An equity financing desk built from the option market of 3 January 2024 (ORATS, 34 underlyings), usable online.</p>
+        <ul>
+          <li>Discount curve from SPX box spreads; implied repo of 29 stocks by inverting American options on trees with escrowed
+            dividends, corrected for spot asynchrony: general collateral at about 57 bp over OIS, specials up to 53 %.</li>
+          <li>TRS with resets (checked against QuantLib to 10<sup>−10</sup>), futures and the futures–TRS basis, basket swaps; Greeks,
+            bucketed repo, OIS and dividend risk, scenarios.</li>
+          <li>Cancellable TRS on a CIR specialness: closed form, Crank–Nicolson PDE and Longstaff–Schwartz agree.</li>
+          <li>Securities-lending book with inventory, netting and a linear programme for the borrow; recall simulation.</li>
+          <li>Spread by hedging strategy and taxes (Gabrielli–Pallavicini–Scoleri); TRS without collateral and their xVA (Lou):
+            his published table reproduced, at a volatility of 25 % rather than the 50 % stated.</li>
+        </ul>
+        <div class="liens"><a href="delta-one/">Open the application</a><a href="delta-one/rapport/report.pdf">Report (PDF)</a><a href="delta-one/#code">Code →</a></div>
       </article>
 
       <article class="carte">

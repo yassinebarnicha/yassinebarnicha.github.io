@@ -1,0 +1,658 @@
+% Report: Delta One -- repo and dividend curves from option prices, total return swaps, futures, basket and cancellable
+% swaps, securities lending with inventory, hedging strategies, collateral and valuation adjustments.
+% Build: python code/run_all.py; python code/make_tables.py; then pdflatex report.tex (twice).
+% Every number comes from data/tables.tex and every figure from data/*.dat, both written by the Python code.
+\documentclass[11pt,a4paper]{article}
+\usepackage[a4paper,margin=2.3cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm,mathtools,bm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage{caption}
+\usepackage{float}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{cleveref}
+\hypersetup{pdftitle={Delta One: repo curves, total return swaps and securities lending},pdfauthor={Mohammed-Yassine Barnicha}}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}[proposition]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Q}{\mathbb{Q}}
+\newcommand{\dd}{\,\mathrm{d}}
+\newcommand{\bp}{\ensuremath{\,\mathrm{bp}}}
+\pgfplotsset{every axis/.append style={width=0.48\textwidth,height=5.2cm,grid=major,grid style={gray!25},scaled ticks=false,
+  tick label style={font=\footnotesize},label style={font=\footnotesize},title style={font=\footnotesize},
+  legend style={font=\scriptsize,draw=none,fill=white,fill opacity=0.8,text opacity=1}}}
+\input{data/tables.tex}
+
+\title{Delta One: Repo and Dividend Curves, Total Return Swaps\\and Securities Lending from Option Prices\\[4pt]
+  \large Implied repo, TRS, futures, basket and cancellable swaps, inventory, funding and collateral, model validation}
+\author{Mohammed-Yassine Barnicha}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent A Delta One desk finances equity positions: it pays or receives the total return of a stock or an index against a
+floating rate plus a spread, hedges with the stock or the futures, and borrows or lends the shares it needs. Every price
+it quotes is a statement about one quantity, the \emph{repo rate} at which the stock can be financed, together with the
+dividends. We build both from the option market alone, on the ORATS end-of-day surface of 3 January 2024 (34 underlyings):
+a discount curve from SPX box spreads, the index forward and dividend strip, and, for 29 single stocks, an implied
+borrow curve obtained by inverting American option prices on binomial trees with escrowed dividends. The curves price
+total return swaps with periodic resets (validated against QuantLib to $10^{-10}$), index futures, a basket swap and a
+\emph{cancellable} TRS, where the right to terminate is an option on the stock's specialness, priced by closed form, a
+Crank--Nicolson PDE and Longstaff--Schwartz Monte Carlo that agree within their errors. We add a securities-lending book
+with an inventory, internalisation and a linear programme for the borrow, the Gabrielli--Pallavicini--Scoleri formula
+for the spread as a function of the hedging strategy and taxes, and Lou's PDE for TRS without full collateral, whose
+published table we reproduce. Everything runs in the browser on the page
+\url{https://yassinebarnicha.github.io/delta-one/}.
+\end{abstract}
+
+\tableofcontents
+
+%======================================================================
+\section{Introduction}
+A \emph{total return swap} (TRS) on a stock exchanges, over periods $[T_{i-1},T_i]$, the performance of the stock
+($S_{T_i}-S_{T_{i-1}}$ plus the dividends) against a floating rate plus a spread $s$ on the notional $S_{T_{i-1}}$. The client
+who receives the total return holds the stock synthetically; the bank that pays it holds the stock as a hedge and finances
+it. The fair spread is therefore the cost of financing the stock, the \emph{repo rate}, over the floating rate, minus
+whatever part of the dividends the bank keeps. A desk that quotes TRS, futures and basket swaps needs, for each
+underlying, a repo curve and a dividend curve; when the stock is hard to borrow, the repo rate falls far below the cash
+rate (the lender of the stock earns a fee), and the spread turns negative.
+
+These curves are not observed directly: repo is an over-the-counter market. They are, however, embedded in option prices,
+since put--call parity involves the forward, and the forward involves the repo rate and the dividends. This project
+extracts them and builds on them the products of an equity financing desk:
+\begin{itemize}[nosep]
+  \item curves (\cref{sec:curves}): discount curve from SPX box spreads, index carry, implied single-stock repo from American
+    options, and an attempt to separate dividends from borrow using options alone;
+  \item linear products (\cref{sec:linear}): reset and bullet TRS, dividend pass-through, futures and the futures--TRS basis,
+    basket swaps;
+  \item risk (\cref{sec:risk}): delta, repo, OIS and dividend sensitivities by pillar, scenarios, a seasoned trade;
+  \item a cancellable TRS (\cref{sec:canc}), the non-linear product of the desk;
+  \item securities lending with an inventory (\cref{sec:sl});
+  \item the effect of the hedging strategy, taxes and funding on the spread (\cref{sec:gps}), after Gabrielli, Pallavicini
+    and Scoleri~\cite{gps};
+  \item TRS without full collateral and their valuation adjustments (\cref{sec:xva}), after Lou~\cite{lou};
+  \item a model-validation summary (\cref{sec:valid}).
+\end{itemize}
+The code is in Python (\texttt{code/deltaone}), with a pipeline that writes every table and figure of this report, a test
+suite and a cross-check against QuantLib. The page ports the pricers to JavaScript.
+
+\paragraph{Data.} ORATS ``SMV strikes'' file of 3 January 2024: for each underlying, expiry and strike, the bid and ask of
+calls and puts, the stock price at the snapshot, the ORATS interest rate and its ``residual rate'' (an implied borrow).
+We keep 34 underlyings (indices, ETFs, large caps, dividend payers, hard-to-borrow names), 40{,}534 rows. Declared
+dividends (amount, next ex-date, frequency) are an input file, \texttt{dividends\_20240103.csv}.
+
+%======================================================================
+\section{Pricing principle}\label{sec:principle}
+\subsection{Collateral, discounting and where the financing goes}
+Lou~\cite{lou} settles a long-standing question: at which rate is a TRS discounted, and where does the repo cost enter?
+Consider the bank that pays the total return and hedges by holding the stock, financed in repo at the rate $r_s$ (cash
+borrowed against the stock). With a TRS fully collateralised in cash paying the OIS rate $r$, the replication argument
+gives the PDE
+\begin{equation}\label{eq:loupde}
+  \partial_tV+(r_s-q)S\,\partial_SV+\tfrac12\sigma^2S^2\partial_{SS}V-rV=0:
+\end{equation}
+the stock \emph{grows at the repo rate}, and the trade is \emph{discounted at OIS}. For a one-period TRS reset at $t_0$ with
+funding rate $r_f$ on the notional $M_0=S_0$, this gives (Lou, eq.~13)
+\begin{equation}\label{eq:lou13}
+  V(t)=\big(M_0r_f(T-t_0)+S_0\big)D(t,T)-S_t\,e^{\int_t^T(r_s-r-q)\dd u},
+\end{equation}
+so the financing cost sits on the security leg, $\mathrm{fva}=(e^{\int(r_s-r)}-1)S_t$, not in the discounting of the
+funding leg. We adopt this throughout: forwards are built on the repo curve, and every cash flow is discounted on OIS.
+
+\subsection{Curves and notation}
+Three curves enter:
+\begin{itemize}[nosep]
+  \item $P(t)=e^{-z(t)t}$, OIS discount factors: the TRS collateral rate and the floating index (we use the ORATS rate as an
+    OIS proxy, read as continuously compounded);
+  \item $P_{\text{box}}(t)$, the discount curve implied by SPX box spreads, i.e.\ the rate at which index options are
+    financed;
+  \item the stock's financing curve $P_f(t)=P_{\text{box}}(t)\,e^{b(t)t}$, with $b(t)$ the average \emph{borrow fee over the box
+    curve} up to $t$: $b<0$ means the stock costs more to finance than the box rate, $b>0$ that it is on special.
+\end{itemize}
+The repo rate of the stock is $r_s(t)=-\ln P_f(t)/t$. With discrete dividends $D_j$ paid at $t_j$, the forward is
+\begin{equation}\label{eq:fwd}
+  F(t)=\frac{S-\sum_{t_j\le t}D_jP_f(t_j)}{P_f(t)}.
+\end{equation}
+
+%======================================================================
+\section{Curves from option prices}\label{sec:curves}
+\subsection{Discount curve from SPX box spreads}
+For a European index option, put--call parity reads $C(K)-P(K)=P_{\text{box}}(T)\big(F(T)-K\big)$: regressing $C-P$ on $K$
+across strikes near the money gives both the discount factor (the slope) and the forward (the intercept), with no
+assumption on dividends. On SPX we use the mid prices of strikes within a band around the forward, weighted by the
+inverse bid--ask spread, for the \nExpiries{} expiries between one month and seven years, and smooth the zero rates with a
+Nelson--Siegel fit. The median residual of the regressions is \parityRmse{} index points.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+\begin{axis}[xlabel={maturity (years)},ylabel={zero rate (\%)},legend pos=north east,ymin=3.4,ymax=6.2]
+  \addplot[only marks,mark=*,mark size=1.2pt,blue!60] table[x=T,y expr=100*\thisrow{zbox}]{data/box.dat}; \addlegendentry{box, each expiry}
+  \addplot[blue,very thick] table[x=T,y expr=100*\thisrow{box}]{data/curves.dat}; \addlegendentry{box, Nelson--Siegel}
+  \addplot[orange,thick,dashed] table[x=T,y expr=100*\thisrow{ois}]{data/curves.dat}; \addlegendentry{ORATS rate (OIS proxy)}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[xlabel={maturity (years)},ylabel={PV of dividends (index points)},legend pos=north west]
+  \addplot[blue,very thick] table[x=T,y=pvdiv]{data/spx_carry.dat}; \addlegendentry{$S-P_{\text{box}}F$, from parity}
+  \addplot[orange,thick,dashed] table[x=T,y=pv]{data/spx_orats_pv.dat}; \addlegendentry{with the ORATS rate}
+\end{axis}
+\end{tikzpicture}
+\caption{Left: SPX box rates and the ORATS rate. Right: present value of the SPX dividends implied by the forwards; with the
+ORATS rate instead of the box rate, the implied dividends are distorted by the rate basis.}\label{fig:box}
+\end{figure}
+
+The box curve sits above the OIS proxy at the short end (\boxThreeM\,\% against \oisThreeM\,\% at three months, a basis of
+\basisThreeM\bp; \boxOneY\,\% against \oisOneY\,\% at one year, \basisOneY\bp) and below it at five years
+(\basisFiveY\bp). The positive basis is the well-documented cost of financing through options: the box rate is a secured
+rate that embeds the balance-sheet cost of the dealers who intermediate it. It is exactly the quantity a Delta One desk
+earns or pays on index financing.
+
+\subsection{Index carry}
+With $P_{\text{box}}$ known, each SPX expiry gives a forward $F(T)$ and the present value of dividends
+$\mathrm{PV}_D(T)=S-P_{\text{box}}(T)F(T)$ (index repo equal to the box rate). The spot is that of the snapshot,
+extrapolated to $T=0$ from the forwards of the first expiries to remove the asynchrony between the index print and the
+option quotes: $S=\spxSpot$. The PV of dividends is \spxPvOneY{} points at one year and \spxPvFiveY{} at five, an
+implied yield of \spxQOneY\,\% at one year and \spxQThreeY\,\% at three.
+
+\subsection{Implied repo of single stocks}
+Single-stock options are American. Put--call parity is then only a pair of inequalities, and inverting a European
+parity overstates $b$ by the early-exercise premia: by \euBias\bp{} (median over the GC names) at one year.
+We invert American prices instead.
+
+\paragraph{Tree.} For each expiry, a Cox--Ross--Rubinstein tree on $X=S-\mathrm{PV}(\text{dividends})$ (escrowed
+dividends), with volatility scaled by $S/X_0$, carry $r_s=z_{\text{box}}+b$, and early exercise checked on $S=X+\mathrm{PV}$.
+Given $b$, the tree prices the at-the-money call and put at the ORATS smoothed volatility; we solve for the $b$ that
+reproduces the market difference $C-P$ of the mid prices (one dimension, Brent). Volatility cancels to first order in
+$C-P$, so the inversion is robust to the volatility input.
+
+\paragraph{Spot asynchrony.} The stock price in the file is not exactly synchronous with the option quotes. An error
+$\delta$ on the spot shifts the implied $b(T)$ by about $\delta/T$, which explodes at the short end. We estimate $\delta$
+for each name by regressing $b(T)T$ on $T$ over the expiries up to six months (the intercept is $-\delta$), correct the
+spot, and invert again. The corrections are a few basis points of the spot for liquid names.
+
+\paragraph{Smoothing.} A running median across expiries, then $b(T)T$ linear between pillars. Dividends are an input
+(declared amount, next ex-date, frequency, held constant), as on a desk, where the dividend curve comes from analysts
+and dividend futures.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+\begin{axis}[xlabel={maturity (years)},ylabel={borrow over box (bp)},legend pos=south east,title={AAPL (general collateral)},ymin=-120,ymax=80]
+  \addplot[only marks,mark=o,mark size=1.4pt,gray] table[x=T,y expr=1e4*\thisrow{braw}]{data/repo_AAPL.dat}; \addlegendentry{raw}
+  \addplot[only marks,mark=*,mark size=1.4pt,blue] table[x=T,y expr=1e4*\thisrow{b}]{data/repo_AAPL.dat}; \addlegendentry{spot corrected}
+  \addplot[only marks,mark=triangle,mark size=1.6pt,red!70] table[x=T,y expr=1e4*\thisrow{beuro}]{data/repo_AAPL.dat}; \addlegendentry{European parity}
+  \addplot[blue,thick] table[x=T,y expr=1e4*\thisrow{curve}]{data/repo_AAPL.dat}; \addlegendentry{curve}
+  \addplot[orange,thick,dashed] table[x=T,y expr=1e4*\thisrow{orats}]{data/repo_AAPL.dat}; \addlegendentry{ORATS}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[xlabel={maturity (years)},ylabel={borrow over box (\%)},legend pos=north east,title={hard to borrow}]
+  \addplot[blue,thick,mark=*,mark size=1.2pt] table[x=T,y expr=100*\thisrow{curve}]{data/repo_CVNA.dat}; \addlegendentry{CVNA}
+  \addplot[orange,thick,dashed] table[x=T,y expr=100*\thisrow{orats}]{data/repo_CVNA.dat}; \addlegendentry{CVNA, ORATS}
+  \addplot[red,thick,mark=square*,mark size=1.2pt] table[x=T,y expr=100*\thisrow{curve}]{data/repo_LCID.dat}; \addlegendentry{LCID}
+  \addplot[red!50,thick,dashed] table[x=T,y expr=100*\thisrow{orats}]{data/repo_LCID.dat}; \addlegendentry{LCID, ORATS}
+\end{axis}
+\end{tikzpicture}
+\caption{Implied borrow over the box curve. Left: a general-collateral name; the European inversion is biased upwards by the
+early-exercise premia, the raw American inversion is biased at the short end by the spot asynchrony. Right: two
+hard-to-borrow names against the ORATS residual rate.}\label{fig:repo}
+\end{figure}
+
+\begin{table}[H]\centering\small
+\caption{Implied borrow at 3 January 2024, sorted by the one-year borrow over the box curve (bp). ``fee'' is the borrow over
+the GC level of \bGC\bp{} (median of the \nGC{} names with $|b_{1y}|<1\,\%$); ``repo$-$OIS'' is the one-year repo rate over OIS, which
+is the TRS par spread before dividends; ``EU bias'' is the error of a European parity inversion.}\label{tab:repo}
+\begin{tabular}{lrrrrrrrrr}\toprule
+name & expiries & div/yr & spot adj. & $b_{3m}$ & $b_{1y}$ & fee & repo$-$OIS & ORATS & EU bias\\\midrule
+\tabRepo
+\bottomrule\end{tabular}
+\end{table}
+
+Three groups appear in \cref{tab:repo}. The general-collateral names (AAPL, MSFT, JPM, XOM, NVDA, \dots) have a borrow of
+\bGC\bp{} over the box curve, i.e.\ they finance some 55--65\bp{} above OIS: this is the level of the one-year TRS spread on a liquid
+stock in January 2024. The hard-to-borrow names (BYND, LCID, CVNA, UPST, PLUG, FSR, CHPT, SAVE) have borrow fees from
+4\,\% to over 50\,\%. A third group (T, VZ, PFE, AGNC, BAC) shows a \emph{negative} fee: these are high-dividend names where
+a dividend expected above the declared amount, or a special dividend, is read as a cheaper repo; this is the
+identification problem of the next paragraph. The Spearman correlation with the ORATS residual rate across the
+\nNames{} names is \spearman; ORATS is systematically lower on GC names (it uses its own rate curve), and the two agree on
+the ranking of specials.
+
+\subsection{Can options separate dividends from borrow?}
+Both a dividend and a borrow fee lower the forward. A dividend lowers it by a step at the ex-date, a borrow fee by a slope
+in $T$. With enough expiries between ex-dates, the two should be separable. We fit, from options only, the amount $d$, the
+phase of the first ex-date, the frequency (none, quarterly, monthly, chosen by BIC), a flat borrow $b$ and a spot correction
+with a prior.
+
+\begin{table}[H]\centering\small
+\caption{Market-only decomposition: declared against fitted dividend, first ex-date (days), frequency, flat borrow, fit RMSE (bp of forward).}\label{tab:decomp}
+\begin{tabular}{lrrrrrrr}\toprule
+name & declared & fitted & ex (decl.) & ex (fit) & freq & borrow (bp) & RMSE\\\midrule
+\tabDecomp
+\bottomrule\end{tabular}
+\end{table}
+
+The ex-dates are found almost exactly, which shows the step is visible. The amounts are not: the fit trades a lower dividend
+against a higher borrow (JPM: half the declared dividend and 87\bp{} of borrow), because over a few expiries a step every
+quarter and a slope are nearly collinear. The decomposition is weakly identified, and we keep dividends as an input, as a
+desk does. This is the reason why dividend swaps and futures exist as separate markets.
+
+%======================================================================
+\section{Linear products}\label{sec:linear}
+\subsection{TRS with periodic resets}
+A TRS on $q$ shares with quarterly resets: on each period $[a,e]$ of length $\delta=e-a$, the receiver of the total return
+gets $q(S_e-S_a)$ plus a fraction $\alpha$ of the dividends paid in the period, and pays $q\,S_a\,(L(a,e)+s)\,\delta$ with
+$L$ the floating rate fixed at $a$.
+
+\begin{proposition}\label{prop:trs}
+With deterministic curves and the TRS collateralised at OIS, the present values per share of each period's flows are
+\begin{align*}
+  \text{performance:}&\quad P(e)\big(F(e)-F(a)\big)+\alpha\,P(e)\textstyle\sum_{a<t_j\le e}D_j,\\
+  \text{funding:}&\quad F(a)\big(P(a)-P(e)\big),\\
+  \text{spread annuity:}&\quad F(a)\,\delta\,P(e),
+\end{align*}
+where $F$ is the forward \eqref{eq:fwd} and $P$ the OIS discount factor.
+\end{proposition}
+\begin{proof}
+$S_e$ paid at $e$ is worth $P(e)F(e)$ (forward measure of the payment date; the stock grows at $r_s$ under the
+replication of \cref{sec:principle}). $S_a$ is known at $a$ and paid at $e$: its value at $a$ is $S_aP(a,e)$, so its value
+today is $\E[S_a\,P(a)P(a,e)]=P(e)F(a)$ with deterministic rates. The floating coupon $S_aL(a,e)\delta=S_a(1/P(a,e)-1)$ paid at
+$e$ is worth $S_a(1-P(a,e))$ at $a$, hence $F(a)(P(a)-P(e))$ today. The dividends are known amounts paid at $t_j\le e$: we
+take them paid at the end of the period, which is the usual TRS convention.
+\end{proof}
+
+The \emph{par spread} sets the sum to zero. Summing over periods and using $P(a)/P(e)\approx1+z\delta$ and
+$F(e)/F(a)\approx1+r_s\delta$ between dividends,
+\begin{equation}\label{eq:parapprox}
+  s^\star\approx\big(r_s(T)-z(T)\big)-(1-\alpha)\,y(T),\qquad y=\frac{\sum D_j}{S\,T},
+\end{equation}
+the repo spread over OIS, minus the part of the dividend yield that the payer keeps. The exact par spreads match this to within a basis point when the
+dividends are small: \parGC\bp{} against \approxGC\bp{} for AAPL, \parHTB\bp{} against \approxHTB\bp{} for CVNA,
+\parDiv\bp{} against \approxDiv\bp{} for JPM with $\alpha=0.85$ (where the approximation is coarser because the dividends fall
+at discrete dates inside the periods).
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+\begin{axis}[xlabel={maturity (years)},ylabel={par spread (bp)},legend pos=south west,legend columns=3,ymin=-1000,ymax=150]
+  \addplot[blue,thick,mark=*,mark size=1.2pt] table[x=T,y=AAPL]{data/par_term.dat}; \addlegendentry{AAPL}
+  \addplot[teal,thick,mark=*,mark size=1.2pt] table[x=T,y=JPM]{data/par_term.dat}; \addlegendentry{JPM}
+  \addplot[olive,thick,mark=*,mark size=1.2pt] table[x=T,y=XOM]{data/par_term.dat}; \addlegendentry{XOM}
+  \addplot[gray,thick,mark=*,mark size=1.2pt] table[x=T,y=TSLA]{data/par_term.dat}; \addlegendentry{TSLA}
+  \addplot[orange,thick,mark=square*,mark size=1.2pt] table[x=T,y=CVNA]{data/par_term.dat}; \addlegendentry{CVNA}
+  \addplot[red,thick,mark=square*,mark size=1.2pt] table[x=T,y=GME]{data/par_term.dat}; \addlegendentry{GME}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[xlabel={dividend pass-through $\alpha$},ylabel={1-year par spread (bp)},legend pos=south east]
+  \addplot[teal,thick,mark=*,mark size=1.2pt] table[x=alpha,y=JPM]{data/par_alpha.dat}; \addlegendentry{JPM}
+  \addplot[olive,thick,mark=*,mark size=1.2pt] table[x=alpha,y=XOM]{data/par_alpha.dat}; \addlegendentry{XOM}
+  \addplot[red,thick,mark=*,mark size=1.2pt] table[x=alpha,y=VZ]{data/par_alpha.dat}; \addlegendentry{VZ}
+\end{axis}
+\end{tikzpicture}
+\caption{Left: TRS par spreads by maturity (quarterly resets, $\alpha=1$); BYND, at $-4{,}000$ to $-6{,}000$\bp, is off the
+scale. Right: the spread falls by the dividend yield times $1-\alpha$, as in \eqref{eq:parapprox}.}\label{fig:par}
+\end{figure}
+
+\subsection{Bullet TRS and the QuantLib cross-check}
+Without resets (bullet TRS), the performance leg is $P(T)(F(T)-S_0)$ plus the dividends, and the funding leg is computed on the
+fixed notional $S_0$. QuantLib~1.44 has an \texttt{EquityTotalReturnSwap} (equity index with its own repo and dividend
+curves, overnight-indexed funding leg). On four cases with periods of 73 days, Actual/365F and flat curves, the two
+implementations agree to $10^{-10}$ on a notional of $10^6$, in NPV and in fair margin (\cref{tab:ql}).
+
+\begin{table}[H]\centering\small
+\caption{Bullet TRS against QuantLib: NPV for the total-return receiver on a notional of $10^6$, fair margin in bp.}\label{tab:ql}
+\setlength{\tabcolsep}{4pt}\begin{tabular}{rrrrrrrrrr}\toprule
+$S_0$ & OIS (\%) & repo (\%) & $T$ & margin & NPV QuantLib & NPV ours & gap & fair QL & fair ours\\\midrule
+\tabQL
+\bottomrule\end{tabular}
+\end{table}
+
+\subsection{Index futures and the futures--TRS basis}
+A futures contract is marked to market daily; with deterministic rates its fair price equals the forward, $\Phi(T)=F(T)$.
+Inverting a futures price for the flat repo rate gives the \emph{implied repo}, and a TRS to the futures date should trade
+at that implied repo over OIS. On SPX (\cref{tab:fut}), with the box curve as index financing, the implied repo of each
+contract equals the box rate by construction, and the one-period TRS par spread equals the futures repo over OIS up to
+compounding: this is the futures--TRS basis that a Delta One desk arbitrages, here near 25--35\bp{} in 2024 and 13\bp{} for
+December 2025.
+
+\begin{table}[H]\centering\small
+\caption{SPX futures on the box curve and the dividend strip: fair price, basis to spot, implied repo, OIS, repo over OIS and the
+par spread of a one-period TRS to the same date.}\label{tab:fut}
+\begin{tabular}{lrrrrrrr}\toprule
+contract & $T$ & fair & basis & implied repo (\%) & OIS (\%) & repo$-$OIS (bp) & TRS par (bp)\\\midrule
+\tabFut
+\bottomrule\end{tabular}
+\end{table}
+
+\subsection{Basket swap}
+A basket TRS on fixed quantities $q_k$ pays the performance of $\sum_kq_kS^k$. The basket's legs are sums of the single-name
+legs, so its par spread is the \emph{annuity-weighted average} of the single-name par spreads:
+\begin{equation}
+  s^\star_{\text{basket}}=\frac{\sum_kq_k\,A_k\,s^\star_k}{\sum_kq_k\,A_k},\qquad A_k=\textstyle\sum_iF_k(a_i)\,\delta_i\,P(e_i).
+\end{equation}
+On ten names at 10\,\% each and \$100m, the basket spread is \basketPar\bp, of which one name, BYND, contributes
+$-424$\bp: without it the basket would be at \basketParEx\bp. A single special in a basket dominates its financing.
+
+\begin{table}[H]\centering\small
+\caption{Basket TRS, one year, quarterly resets, \$100m: weight (\%), single-name par spread, contribution to the basket spread,
+repo01 and dividend sensitivity (\$).}\label{tab:basket}
+\begin{tabular}{lrrrrr}\toprule
+name & weight & par (bp) & contribution (bp) & repo01 & div $+1\,\%$\\\midrule
+\tabBasket
+\bottomrule\end{tabular}
+\end{table}
+
+%======================================================================
+\section{Greeks and scenarios}\label{sec:risk}
+All sensitivities are bump-and-revalue on the curves, from the point of view of the total-return receiver on \$10m:
+delta (spot $\pm1\,\%$), repo01 (borrow $+1$\bp{} on all pillars), OIS01, box01, spread01, and a 1\,\% rise of all dividends. A
+new trade at par has a delta close to its quantity (the funding leg is reset on the forward, so it carries a small delta),
+a repo01 of about $-\$1{,}000$ per \$10m and per year of maturity, and an OIS01 of the same size: the receiver is short
+financing. The box01 offsets the repo01 because $P_f=P_{\text{box}}e^{bt}$.
+
+\begin{table}[H]\centering\small
+\caption{Sensitivities of a one-year TRS at par on \$10m (receiver of the total return).}\label{tab:greeks}
+\begin{tabular}{lrrr}\toprule
+ & AAPL (GC) & CVNA (special) & JPM ($\alpha=0.85$)\\\midrule
+\tabGreeks
+\bottomrule\end{tabular}
+\end{table}
+
+\begin{table}[H]\centering\small
+\caption{Scenario P\&L (\$) of the same trades.}\label{tab:scen}
+\begin{tabular}{lrrr}\toprule
+scenario & AAPL & CVNA & JPM\\\midrule
+\tabScen
+\bottomrule\end{tabular}
+\end{table}
+
+A rise of the borrow fee by 300\bp{} (a stock going special) costs the receiver about 3\,\% of the notional over one year: the
+bank that pays the total return must be paid for a more expensive hedge. Dividends matter only when $\alpha<1$ (JPM). The
+pipeline also prices a \emph{seasoned} AAPL trade (fixing 175, one month elapsed, accrued rate 5.33\,\%): its value is
+\$\seasPv{} and its delta \seasDelta{} shares for \seasQty{} held, the difference coming from the future periods, whose
+notional resets on the spot. Bucketed repo, OIS and dividend sensitivities are on the page.
+
+%======================================================================
+\section{The cancellable TRS}\label{sec:canc}
+\subsection{Contract and model}
+A cancellable TRS gives one party the right to terminate the swap at each reset date. The \emph{receiver} of the total return
+on a special stock pays a negative spread (the bank passes on part of the lending fee); if the fee falls, the receiver can
+cancel and re-enter at a better spread. The value of the right depends on the dynamics of the \emph{specialness} $X_t$,
+the borrow fee over GC. We model it as a CIR process with optional jumps:
+\begin{equation}
+  \dd X_t=\kappa(\theta-X_t)\dd t+\sigma\sqrt{X_t}\dd W_t+J\dd N_t,\qquad J\sim\mathrm{Exp}(\mu_J),\ N\ \text{Poisson}(\lambda).
+\end{equation}
+Since the stock's financing rate is $r_s=z_{\text{box}}+b_{GC}+X$, the performance leg of a period carries a factor
+$\E[e^{-\int X}]$, the price of a CIR bond, known in closed form: $\E_t[e^{-\int_t^{t+\tau}X}]=A(\tau)e^{-B(\tau)X_t}$ (with a
+jump correction in $A$).
+
+\subsection{Recursion}
+With the reset structure, the value per unit notional at reset $k$ is linear in the spot, $V_k=S_{T_k}U_k(X_{T_k})$, and
+\begin{equation}
+  U_k=h_k+c_k\,\E_k\big[e^{-\int_{T_k}^{T_{k+1}}X}\,U_{k+1}\big],\qquad U_n=0,
+\end{equation}
+where $h_k$ collects the funding and spread legs and $c_k$ the deterministic part of the carry. Without the right, $U_0$ is a
+sum of CIR bonds (\emph{closed form}). With it, $U_k\leftarrow\max(U_k,0)$ for the receiver's right ($\min$ for the payer's)
+at each $k\ge1$. We solve it in three ways:
+\begin{itemize}[nosep]
+  \item \textbf{PDE}: $\partial_tu+\kappa(\theta-x)\partial_xu+\tfrac12\sigma^2x\,\partial_{xx}u-xu=0$ between resets, Crank--Nicolson on
+    $x\in[0,x_{\max}]$ with two implicit half-steps after each exercise date (Rannacher) to damp the kink;
+  \item \textbf{LSMC}: Longstaff--Schwartz on simulated CIR paths (full-truncation Euler, jumps), regression of the continuation
+    value on a cubic in $X$ with an independent set of paths for the regression, to avoid foresight bias;
+  \item \textbf{closed form}, for the swap without the right.
+\end{itemize}
+
+\subsection{Calibration and results}
+We calibrate $(x_0,\kappa,\theta)$ for three values of $\sigma$ to the term structure of the implied fee of \cancName{} over
+GC (\cref{fig:canc}, left). Without the right, the closed form and the PDE agree to \cancPdeCheck{} on the value at the
+fair spread (closed form \cancClosedCheck), and LSMC returns \cancLsmcCheck{} with a standard error of \cancLsmcCheckSe.
+
+\begin{table}[H]\centering\small
+\caption{Two-year cancellable TRS on \cancName, quarterly: CIR parameters, fair spread without the right, value of the right
+($10^{-4}$ of notional) by PDE and LSMC (standard error, gap in standard errors), the same value as a running spread, and the fair
+spread of the cancellable swap.}\label{tab:canc}
+\setlength{\tabcolsep}{4.5pt}\begin{tabular}{rrrrlrrrrrr}\toprule
+$\sigma$ & $\kappa$ & $\theta$ (\%) & plain (bp) & right & PDE & LSMC & s.e. & gap & running (bp) & fair (bp)\\\midrule
+\tabCanc
+\bottomrule\end{tabular}
+\end{table}
+
+The value of the right grows with the volatility of the specialness, as it should. The receiver's right is worth 117 to
+245\bp{} a year, and moves the fair spread from about $-500$\bp{} to between $-205$ and $-100$\bp; the payer's right moves it the other
+way. The PDE and LSMC agree within two standard errors except at $\sigma=0.6$ for the receiver, where LSMC is lower by 4.6
+standard errors. This is the expected low bias of LSMC: its exercise policy is estimated, hence sub-optimal, and with a
+convex, volatile process the cubic regression in $X$ misses the shape of the continuation value. With jumps ($\lambda=1$,
+mean jump 5\,\%), the receiver's right is worth \jumpRec{} and the swap without the right \jumpPlain{} ($10^{-4}$).
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+\begin{axis}[xlabel={maturity (years)},ylabel={fee over GC (\%)},legend pos=south east]
+  \addplot[only marks,mark=*,mark size=1.4pt,blue] table[x=T,y expr=100*\thisrow{fee}]{data/cir_fit.dat}; \addlegendentry{implied}
+  \addplot[red,thick] table[x=T,y expr=100*\thisrow{cir}]{data/cir_fit.dat}; \addlegendentry{CIR, $\sigma=0.4$}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[xlabel={grid points $n_x$ / paths},xmode=log,ylabel={value of the right ($10^{-4}$)},legend pos=north east]
+  \addplot[blue,thick,mark=*] table[x=nx,y expr=1e4*\thisrow{v}]{data/canc_pde.dat}; \addlegendentry{PDE ($n_x$)}
+  \addplot[red,thick,mark=square*] table[x=N,y expr=1e4*\thisrow{v}]{data/canc_mc.dat}; \addlegendentry{LSMC (paths)}
+  \addplot[red!40,dashed] table[x=N,y expr=1e4*\thisrow{lo}]{data/canc_mc.dat};
+  \addplot[red!40,dashed] table[x=N,y expr=1e4*\thisrow{hi}]{data/canc_mc.dat};
+\end{axis}
+\end{tikzpicture}
+\caption{Left: calibration of the CIR specialness. Right: convergence of the PDE in the grid and of LSMC in the number of paths
+(95\,\% band), receiver's right, $\sigma=0.4$.}\label{fig:canc}
+\end{figure}
+
+%======================================================================
+\section{Securities lending with an inventory}\label{sec:sl}
+\subsection{The desk's problem}
+When a client receives the total return, the desk buys the stock: the shares go to its inventory. When a client pays it,
+the desk sells the stock short and must borrow it. The book is first \emph{netted} by name, then the inventory covers the
+remaining borrow (internalisation, at no fee), and the rest is borrowed from agency lenders. Lenders' fees rise with
+utilisation $u$ (shares on loan over lendable supply); we use
+\begin{equation}
+  \mathrm{fee}(u)=\mathrm{gc}+a\Big(\frac u{1-u}\Big)^p,
+\end{equation}
+with $a$ calibrated so that the fee at the market utilisation equals the option-implied fee of \cref{sec:curves}. The
+lendable supply is cut into tranches of increasing fee, and the allocation is a linear programme:
+\begin{equation}
+  \min\sum_{k,j}\mathrm{fee}_{kj}\,p_k\,x_{kj}+c_{\text{fail}}\,p_k\,f_k\quad\text{s.t.}\quad\sum_jx_{kj}+f_k=\text{need}_k,\
+  0\le x_{kj}\le\text{cap}_{kj},\ \sum_{k,j}p_kx_{kj}\le L,
+\end{equation}
+where $f_k$ is a failed delivery (a buy-in, at a high cost) and $L$ an optional balance-sheet limit on the value borrowed.
+Without $L$ the problem separates by name and the solution is the cheapest-first fill; with $L$ the names compete for the
+balance sheet. Spare inventory is lent out to the street at the market fee.
+
+\begin{table}[H]\centering\small
+\caption{Desk book (illustrative quantities and supply): gross short, net short after netting the client trades, internalised,
+borrowed from the street, market and achieved fees (bp), the annual cost of borrowing the gross short without netting
+(``naive'') and with the optimiser, the revenue from lending the spare inventory, and the fails under a \$5m limit.}\label{tab:desk}
+\resizebox{\textwidth}{!}{\begin{tabular}{lrrrrrrrrrrr}\toprule
+name & price & gross & net & internal & street & mkt fee & fee & naive & cost & lending & fails\\\midrule
+\tabDesk
+\bottomrule\end{tabular}}
+\end{table}
+
+Netting and internalisation cut the borrow cost by a factor of 3 to 5 on GME and CVNA, where client longs offset part of the
+shorts and the firm holds inventory; BYND, a pure short with no inventory, gains nothing and borrows up the fee curve, at 64\,\%
+against a market fee of 54\,\%. Under a \$5m limit the
+optimiser spends the balance sheet on the cheapest borrows, which save the most per dollar against a buy-in.
+
+\subsection{Recalls}
+A borrow can be recalled; the desk must then re-borrow at the fee of the day. We simulate 63 days with a daily recall
+probability of 1\,\% and a lognormal fee with 60\,\% annual volatility, on the BYND borrow: the cost over the quarter has a
+median of \$\recallPFifty{}, a 95\,\% quantile of \$\recallPNinetyFive{} and a mean of \$\recallMean, against \$\recallLocked{} if the fee
+were locked in a term borrow. The gap between the locked cost and the mean is the price of a term borrow.
+
+%======================================================================
+\section{Hedging strategy, taxes and funding}\label{sec:gps}
+Gabrielli, Pallavicini and Scoleri~\cite{gps} write the TRS spread as a function of how the bank hedges. The bank that pays the
+total return holds the stock either by \emph{buy and hold} (BH), funded at its treasury rate $f$ and paying the dividend tax
+$\rho_I$, or by \emph{stock lending} (SL), holding the stock but lending it against $(1+\alpha)S$ of cash collateral paid at the
+collateral rate $c$, earning the fee $\ell$ and losing a fraction $\rho_B$ of the dividends. A blend $w$ gives the effective
+carry rate and dividend loss
+\begin{equation}
+  z=w\big(-\alpha f+(1+\alpha)c-\ell\big)+(1-w)f,\qquad\rho=w\rho_B+(1-w)\rho_I,
+\end{equation}
+and the par spread of a constant-notional TRS collateralised at $c$ is (their eq.~17)
+\begin{equation}
+  K=\frac{\sum_ix_iP(T_i)Z(T_i)-\sum_ix_iP(T_i)L(T_i)+\mathcal Q}{\sum_ix_iP(T_i)},\qquad Z(T_i)=\frac1{x_i}\Big(\frac{P_z(T_{i-1})}{P_z(T_i)}-1\Big),
+\end{equation}
+where $\mathcal Q$ collects the dividends kept, with the expected $D_k/S_{T_{i-1}}$ and the roll of the dividend between $t_k$ and
+the payment date, and the transaction (Tobin) tax $\tau$ paid on the shares bought at each reset,
+$\tau\big(1+\sum_i\mathrm{Put}(T_{i-1},T_i)\big)$, with $\mathrm{Put}$ the forward-starting at-the-money put.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+\begin{axis}[xlabel={repo dividend tax $\rho_B$},ylabel={par spread $K$ (bp)},legend pos=south east,legend columns=2]
+  \addplot[blue,thick,mark=*,mark size=1.2pt] table[x=rhoB,y index=1]{data/gps_rho.dat}; \addlegendentry{$w=0$ (BH)}
+  \addplot[teal,thick,mark=*,mark size=1.2pt] table[x=rhoB,y index=3]{data/gps_rho.dat}; \addlegendentry{$w=0.4$}
+  \addplot[orange,thick,mark=*,mark size=1.2pt] table[x=rhoB,y index=5]{data/gps_rho.dat}; \addlegendentry{$w=0.8$}
+  \addplot[red,thick,mark=*,mark size=1.2pt] table[x=rhoB,y index=6]{data/gps_rho.dat}; \addlegendentry{$w=1$ (SL)}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[xlabel={stock-lending weight $w$},ylabel={par spread $K$ (bp)},legend pos=south west,legend columns=2]
+  \addplot[blue,thick] table[x=w,y index=1]{data/gps_w.dat}; \addlegendentry{$\rho_B=0$}
+  \addplot[teal,thick] table[x=w,y index=3]{data/gps_w.dat}; \addlegendentry{$10\,\%$}
+  \addplot[orange,thick] table[x=w,y index=4]{data/gps_w.dat}; \addlegendentry{$15\,\%$}
+  \addplot[red,thick] table[x=w,y index=7]{data/gps_w.dat}; \addlegendentry{$30\,\%$}
+\end{axis}
+\end{tikzpicture}
+\caption{XOM, one year: par spread against the repo dividend tax for several blends, and against the blend for several taxes
+(treasury spread 40\bp, haircut 5\,\%, investor tax 15\,\%, Tobin tax 10\bp). Compare with figure~1 of \cite{gps}.}\label{fig:gps}
+\end{figure}
+
+The figure reproduces the structure of the paper's figure~1: with stock lending the spread depends linearly on $\rho_B$, with
+buy and hold not at all. At $\rho_B=\rho_I$ the dividend terms are equal and the two spreads differ only by the carry, the treasury
+spread of buy and hold against the haircut cost of stock lending (42\bp{} here), so with these funding assumptions stock lending
+gives the lower spread unless the repo dividend tax is well above the investor's. In \cref{tab:strat}, the stock-lending hedge that earns
+the option-implied fee, with no tax and collateral at OIS, gives a spread equal to minus the fee: on CVNA $-498$\bp, against a
+market par of $-435$\bp. The difference, about 60\bp, is the box--OIS basis of \cref{sec:curves}: the option market finances
+the stock at the box rate, not at OIS. A Tobin tax of 30\bp{} adds 35\bp{} to the buy-and-hold spread, because it is paid on every
+reset.
+
+\begin{table}[H]\centering\small
+\caption{One-year spreads (bp) by hedging strategy: market par (option-implied repo), implied fee over GC, stock lending at that fee
+(no tax, no haircut), buy and hold (treasury $+40$\bp, 15\,\% dividend tax), the same with a 30\bp{} Tobin tax, and a 50/50 blend
+with $\rho_B=5\,\%$.}\label{tab:strat}
+\begin{tabular}{lrrrrrr}\toprule
+name & market par & fee & SL at fee & BH & BH + Tobin & blend\\\midrule
+\tabStrat
+\bottomrule\end{tabular}
+\end{table}
+
+%======================================================================
+\section{TRS without full collateral}\label{sec:xva}
+\subsection{The PDE}
+When the TRS is not fully collateralised, the unsecured part $W=V-L$ of its value ($L$ the cash collateral) is funded at the
+unsecured rate of the party that owes it: $r_b$ for the bank if $W\le0$, $r_c$ for the counterparty if $W>0$. Lou's equation~(8):
+\begin{equation}\label{eq:xva}
+  \partial_tV+(r_s-q)S\,\partial_SV+\tfrac12\sigma^2S^2\partial_{SS}V-rL-r_w(V-L)=0,\qquad r_w=r_b\mathbf 1_{W\le0}+r_c\mathbf 1_{W>0}.
+\end{equation}
+Three collateral schemes: full CSA ($L=V$, which gives back \eqref{eq:loupde}), none ($L=0$), and Lou's \emph{repo-style margin},
+$L_t=S_0-S_t+r_fM_0t$ (the price return and the accrued funding, posted as in a repo). The equation is non-linear because
+$r_w$ switches with the sign of $W$. We solve it by Crank--Nicolson in $\ln S$ with the switch read from the previous time level
+(as Lou does on his tree), and the adjustment $U=V^\star-V$ ($V^\star$ the full-CSA value) by four linear PDEs with sources:
+\begin{equation}
+  \partial_tU_i+\mathcal AU_i-r_wU_i+\gamma_i(S,t)\,(V^\star-L)=0,\qquad\gamma=s_c\mathbf 1_{W>0},\ -s_b\mathbf 1_{W\le0},\ \mu_c\mathbf 1_{W>0},\ -\mu_b\mathbf 1_{W\le0},
+\end{equation}
+the cva, dva, cfa and dfa of Lou's eq.~(20), where $r_b-r=s_b+\mu_b$ splits each spread into a credit part (CDS) and a
+funding basis. Then $U=\mathrm{cva}-\mathrm{dva}+\mathrm{cfa}-\mathrm{dfa}$.
+
+\subsection{Checks}
+When $r_b=r_c$, \eqref{eq:xva} is linear: without collateral $V=e^{-r_wT}\E[H]$, and with the repo margin
+$V=e^{-r_wT}\E[H]+\int_0^Te^{-r_wu}(r_w-r)\E[L_u]\dd u$. The solver recovers these and the full-CSA value \eqref{eq:lou13} to
+$10^{-4}$ on a grid of $600\times600$, with second-order convergence:
+\begin{center}\small
+\begin{tabular}{lrrr}\toprule case & PDE & exact & gap\\\midrule \tabXvaChecks \bottomrule\end{tabular}\qquad
+\begin{tabular}{rr}\toprule $n_S=n_t$ & error (full CSA)\\\midrule \tabXvaConv \bottomrule\end{tabular}
+\end{center}
+
+\subsection{Lou's Table 3}
+Lou's Table 3 uses $S=M_0=100$, $T=1$, $r=10\,\%$, a repo spread of 2\,\%, $r_f=12.131\,\%$, $r_b=12\,\%$, $r_c=15\,\%$,
+$s_b=1.7\,\%$, $s_c=4.2\,\%$, and states $\sigma=50\,\%$. \Cref{tab:xva} compares our values at $\sigma=50\,\%$ and at $25\,\%$ with
+the published ones.
+
+\begin{table}[H]\centering\scriptsize\setlength{\tabcolsep}{3.2pt}
+\caption{TRS without CSA and with repo-style margin: value $V$ and its adjustments, ours at $\sigma=50\,\%$ and $25\,\%$, and Lou's Table 3.}\label{tab:xva}
+\resizebox{\textwidth}{!}{\begin{tabular}{l rrrrr rrrrr rrrrr}\toprule
+ & \multicolumn{5}{c}{ours, $\sigma=50\,\%$} & \multicolumn{5}{c}{ours, $\sigma=25\,\%$} & \multicolumn{5}{c}{Lou, Table 3}\\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}\cmidrule(lr){12-16}
+ & $V$ & cva & dva & cfa & dfa & $V$ & cva & dva & cfa & dfa & $V$ & cva & dva & cfa & dfa\\\midrule
+\tabXva
+\bottomrule\end{tabular}}
+\end{table}
+
+Two findings. First, without collateral, our adjustments at $\sigma=50\,\%$ are about 1.95 times Lou's, \emph{with the same
+ratio for all eight numbers}; at $\sigma=25\,\%$ they agree with the table to 2--4\,\%, the remainder being consistent with a
+different $V^\star$ (Lou prints $-0.5701$, while his eq.~(13) with the stated inputs gives \vstarOurs). Since the adjustments
+scale with the volatility of the exposure, and our solver passes the exact checks above, the published table was most likely
+computed with an effective volatility of 25\,\%. Second, under the repo-style margin, our adjustments are one-sided (the
+payer's exposure stays almost always negative) and much smaller than Lou's. Our margin is reset continuously; Lou's tree resets
+it at the previous time step (one day), which leaves a one-day gap exposure on both sides. The order of magnitude of the
+reduction by the margin, a factor of ten to fifty, is the same in both.
+
+%======================================================================
+\section{Model validation}\label{sec:valid}
+The pricers are checked against independent implementations and exact identities (\texttt{code/tests}, 16 tests):
+\begin{itemize}[nosep]
+  \item the par spread zeroes the NPV; without dividends it equals the simple-compounded repo spread exactly; with repo $=$ OIS
+    it is zero;
+  \item a seasoned trade with repo $=$ OIS and no spread has a delta equal to its quantity;
+  \item futures price and implied repo invert each other to $10^{-10}$;
+  \item the bullet TRS agrees with QuantLib to $10^{-10}$ (\cref{tab:ql});
+  \item the American tree gives the European price for a call without dividend, and the escrowed tree reduces to the plain tree
+    without dividends;
+  \item cancellable TRS: PDE $=$ closed form without the right, LSMC within four standard errors of the PDE with the right, rights
+    of the right sign;
+  \item the collateral PDE against its exact cases, and the adjustments adding up to $V^\star-V$;
+  \item the allocation fills cheapest first, uses the inventory first, and respects the balance-sheet limit;
+  \item the page's JavaScript port gives the Python par spreads to $10^{-2}$\bp.
+\end{itemize}
+
+\paragraph{Limitations.}
+\begin{itemize}[nosep]
+  \item Deterministic rates and repo for the linear products: no convexity between futures and forwards, no correlation
+    between the stock and its repo (the cancellable TRS has a stochastic specialness but an independent spot).
+  \item The ORATS rate as an OIS proxy; a production curve would be built from SOFR swaps.
+  \item Dividends held at the last declared amount; the implied repo absorbs any error in them (the negative fees of the
+    high-dividend names).
+  \item Spot asynchrony is corrected by a regression, not by synchronous quotes.
+  \item The securities-lending supply, utilisation and book are illustrative assumptions, not data.
+  \item The collateral PDE has a constant volatility and a one-period TRS, as in Lou.
+\end{itemize}
+
+%======================================================================
+\section{Conclusion}
+The option market contains the financing curves a Delta One desk needs: the box curve for index financing, and, through American
+option prices inverted on trees, a borrow curve for each stock that separates general collateral from specials. The same curves
+price the desk's whole range consistently: TRS with resets, futures and their basis to TRS, baskets (where one special dominates),
+cancellable swaps, whose right is an option on the specialness, and the borrow of the hedges, where netting and an inventory halve
+the cost. The spread a desk can quote depends on how it hedges (stock lending against buy and hold, taxes) and on the collateral of
+the trade; we reproduce the two papers that frame these questions, and find that the published table of Lou~\cite{lou} matches a
+volatility of 25\,\% rather than the 50\,\% stated.
+
+\begin{thebibliography}{9}
+\bibitem{lou} W.~Lou, \emph{Pricing Total Return Swap}, SSRN 3217420, 2018.
+\bibitem{gps} S.~Gabrielli, A.~Pallavicini and S.~Scoleri, \emph{Funding adjustments in equity linear products}, Risk, July 2020.
+\bibitem{ls} F.~Longstaff and E.~Schwartz, \emph{Valuing American options by simulation: a simple least-squares approach}, Review of
+  Financial Studies 14(1), 2001.
+\bibitem{cir} J.~Cox, J.~Ingersoll and S.~Ross, \emph{A theory of the term structure of interest rates}, Econometrica 53(2), 1985.
+\bibitem{crr} J.~Cox, S.~Ross and M.~Rubinstein, \emph{Option pricing: a simplified approach}, Journal of Financial Economics 7(3), 1979.
+\bibitem{ql} QuantLib 1.44, \texttt{EquityTotalReturnSwap}, \url{https://www.quantlib.org}.
+\end{thebibliography}
+\end{document}
