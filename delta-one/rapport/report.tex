@@ -94,7 +94,8 @@ suite and a cross-check against QuantLib. The page ports the pricers to JavaScri
 \paragraph{Data.} ORATS ``SMV strikes'' file of 3 January 2024: for each underlying, expiry and strike, the bid and ask of
 calls and puts, the stock price at the snapshot, the ORATS interest rate and its ``residual rate'' (an implied borrow).
 We keep 34 underlyings (indices, ETFs, large caps, dividend payers, hard-to-borrow names), 40{,}534 rows. Declared
-dividends (amount, next ex-date, frequency) are an input file, \texttt{dividends\_20240103.csv}.
+dividends (amount, next ex-date, frequency) are an input file, \texttt{dividends\_20240103.csv}, checked against the
+published dividend histories (and, for AGNC, the company's declaration).
 
 %======================================================================
 \section{Pricing principle}\label{sec:principle}
