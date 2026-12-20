@@ -1,0 +1,806 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delta One: repo curves, TRS and securities lending — Mohammed-Yassine Barnicha</title>
+<meta name="description" content="Delta One pricer on option data of 3 January 2024: box discount curve, implied single-stock repo from American options, total return swaps with resets, futures, basket and cancellable swaps, securities lending with inventory, hedging strategy and taxes, TRS without collateral and their valuation adjustments.">
+<meta name="theme-color" content="#080b12">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23080b12'/%3E%3Cpath d='M16 7 26 25H6Z' stroke='%2391b9ff' stroke-width='3' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
+<style>
+/*__STYLE__*/
+.tab-res td small{color:var(--ink2);display:block;font-size:11px}
+.remarque{background:var(--glass);border:1px solid var(--edge);border-left:3px solid var(--accent);border-radius:0 18px 18px 0;padding:16px 20px;margin-bottom:20px}
+.remarque h2{font-size:18px;font-weight:600;margin:0 0 8px}
+.remarque p,.remarque li{color:var(--ink2);font-size:14px;max-width:100ch}
+.remarque b{color:var(--ink)}
+td.neg{color:#ff8a8a}
+td.pos{color:#8fe3a8}
+table input{width:100%;min-width:70px;box-sizing:border-box}
+details summary.aide{cursor:pointer}
+.liste-noms{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px 14px;margin:8px 0}
+.liste-noms label{display:flex;gap:6px;align-items:center;font-size:13px}
+.liste-noms input[type=number]{width:60px}
+</style>
+</head>
+<body>
+<!--GABARIT--><p style="margin:0;padding:12px 16px;background:#fff1c7;color:#684e00;font:600 14px system-ui,sans-serif">This is the template, without styles or computations: open <code>index.html</code> (built by <code>python construire.py</code> at the root of the repository).</p><!--/GABARIT-->
+<div class="barre"><div class="page">
+  <a class="mono-nom" href="../" title="Home page">MYB</a>
+  <span class="titre">Delta One: repo, TRS and securities lending</span>
+  <nav><a href="../">← Projects</a><a href="#theorie">Theory</a><a href="rapport/report.pdf">Report (PDF)</a><a href="#code">Code</a></nav>
+</div></div>
+
+<main class="page">
+  <header class="entete">
+    <p class="surtitre">Equity financing · implied repo · TRS · futures · cancellable swaps · securities lending · funding and collateral</p>
+    <h1>Delta One pricer from option prices</h1>
+    <p class="chapeau">Every quote of an equity financing desk is a statement about the <b>repo rate</b> of the stock and its
+      <b>dividends</b>. Here both are extracted from the option market of <b>3 January 2024</b> (ORATS, 34 underlyings): a discount
+      curve from SPX box spreads and, for 29 stocks, a borrow curve obtained by inverting <b>American</b> option prices on trees.
+      On these curves the page prices total return swaps, futures, baskets and <b>cancellable</b> swaps, allocates the borrow of a
+      securities-lending book, and shows how the hedge, the taxes and the collateral move the spread. Everything is computed in
+      the browser by a JavaScript port of the Python engine.</p>
+  </header>
+
+  <div class="onglets" role="tablist">
+    <button type="button" data-vue="courbes">Curves</button>
+    <button type="button" data-vue="trs">TRS pricer</button>
+    <button type="button" data-vue="futures">Futures and baskets</button>
+    <button type="button" data-vue="canc">Cancellable TRS</button>
+    <button type="button" data-vue="pret">Securities lending</button>
+    <button type="button" data-vue="strat">Hedge and taxes</button>
+    <button type="button" data-vue="xva">Collateral (xVA)</button>
+    <button type="button" data-vue="theorie">Theory</button>
+    <button type="button" data-vue="code">Source code</button>
+  </div>
+
+  <!-- ============================== CURVES ============================== -->
+  <section class="vue" id="courbes">
+    <div class="espace">
+      <aside class="panneau reglages" aria-label="Inputs">
+        <h3>Stock</h3>
+        <div class="champ"><label for="c-nom">Underlying</label><select id="c-nom"></select></div>
+        <p class="aide">The borrow <m>b(T)</m> is the stock's financing rate over the SPX box curve:
+          <m>r_s(T)=z_{\text{box}}(T)+b(T)</m>. General collateral sits near <b id="c-gc">—</b>; a stock on special has
+          <m>b&gt;0</m>, the fee earned by its lender.</p>
+        <label class="case"><input type="checkbox" id="c-raw" checked> Raw American inversion</label>
+        <label class="case"><input type="checkbox" id="c-eu" checked> European parity (biased)</label>
+        <label class="case"><input type="checkbox" id="c-orats" checked> ORATS residual rate</label>
+        <div class="etat" id="c-etat"></div>
+      </aside>
+      <div class="resultats">
+        <div class="kpis">
+          <div class="kpi"><div class="lbl">Box rate, 1 year</div><div class="val" id="k-box">—</div><div class="sous" id="k-box-s"></div></div>
+          <div class="kpi"><div class="lbl">Borrow over box, 1 year</div><div class="val" id="k-b1">—</div><div class="sous" id="k-b1-s"></div></div>
+          <div class="kpi"><div class="lbl">Repo over OIS, 1 year</div><div class="val" id="k-ro">—</div><div class="sous">≈ the TRS par spread before dividends</div></div>
+        </div>
+        <div class="grille-res">
+          <div class="carte-res"><h2>Discount curves</h2>
+            <p class="aide">Box rate of each SPX expiry (put–call parity regression), its Nelson–Siegel fit, and the ORATS rate used as an
+              OIS proxy. The gap is the cost of financing through index options.</p>
+            <div class="graphe haut" id="g-box"></div></div>
+          <div class="carte-res"><h2 id="t-borrow">Implied borrow</h2>
+            <p class="aide">American inversion corrected for the spot asynchrony, its smoothed curve, the raw inversion, the European
+              inversion (overstated by the early-exercise premia) and ORATS.</p>
+            <div class="graphe haut" id="g-borrow"></div></div>
+          <div class="carte-res"><h2>SPX dividends implied by the forwards</h2>
+            <p class="aide"><m>\mathrm{PV}_D(T)=S-P_{\text{box}}(T)F(T)</m>: cumulated present value of the index dividends.</p>
+            <div class="graphe haut" id="g-spx"></div></div>
+          <div class="carte-res"><h2 id="t-fwd">Forward and repo rate</h2>
+            <p class="aide">Forward <m>F(T)=\big(S-\sum D_jP_f(t_j)\big)/P_f(T)</m> on the stock's financing curve; the steps are the
+              ex-dates.</p>
+            <div class="graphe haut" id="g-fwd"></div></div>
+        </div>
+        <div class="carte-res">
+          <h2>All names</h2>
+          <p class="aide">Sorted by the one-year borrow. Fee = borrow over the general-collateral level. Click a row to plot it.</p>
+          <div class="defile"><table class="tab-res" id="t-noms"><thead><tr><th>name</th><th>spot</th><th>dividend</th><th>b 3m (bp)</th><th>b 1y (bp)</th><th>fee 1y (bp)</th><th>repo − OIS 1y (bp)</th><th>ORATS 1y (bp)</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== TRS ============================== -->
+  <section class="vue" id="trs" hidden>
+    <div class="espace">
+      <aside class="panneau reglages" aria-label="Inputs">
+        <h3>Contract</h3>
+        <div class="champ"><label for="t-nom">Underlying</label><select id="t-nom"></select></div>
+        <div class="champ"><label for="t-not">Notional ($)</label><input type="number" id="t-not" value="10000000" step="1000000"></div>
+        <div class="champ"><label for="t-mat">Maturity (years)</label><input type="number" id="t-mat" value="1" step="0.25"></div>
+        <div class="champ"><label for="t-freq">Resets per year</label><select id="t-freq"><option>1</option><option>2</option><option selected>4</option><option>12</option></select></div>
+        <label class="case"><input type="checkbox" id="t-reset" checked> Periodic resets (unchecked: bullet)</label>
+        <div class="champ"><label for="t-alpha">Dividend pass-through α</label><input type="number" id="t-alpha" value="1" step="0.05"></div>
+        <label class="case"><input type="checkbox" id="t-par" checked> Spread at par</label>
+        <div class="champ"><label for="t-spr">Spread (bp)</label><input type="number" id="t-spr" value="50" step="5" disabled></div>
+        <label class="case"><input type="checkbox" id="t-seas"> Seasoned trade</label>
+        <div id="t-seas-ch" hidden>
+          <div class="champ"><label for="t-el">Time elapsed (years)</label><input type="number" id="t-el" value="0.0833" step="0.01"></div>
+          <div class="champ"><label for="t-fix">Last fixing</label><input type="number" id="t-fix" value="175" step="1"></div>
+          <div class="champ"><label for="t-acc">Rate fixed for the period</label><input type="number" id="t-acc" value="0.0533" step="0.001"></div>
+        </div>
+        <h3>Market shifts</h3>
+        <div class="champ"><label for="t-ds">Spot (%)</label><input type="number" id="t-ds" value="0" step="1"></div>
+        <div class="champ"><label for="t-db">Borrow (bp, all pillars)</label><input type="number" id="t-db" value="0" step="10"></div>
+        <div class="champ"><label for="t-do">OIS (bp)</label><input type="number" id="t-do" value="0" step="5"></div>
+        <div class="champ"><label for="t-dd">Dividends (×)</label><input type="number" id="t-dd" value="1" step="0.1"></div>
+        <p class="aide">Point of view: the <b>receiver of the total return</b>, who pays the floating rate plus the spread.</p>
+        <div class="etat" id="t-etat"></div>
+      </aside>
+      <div class="resultats">
+        <div class="kpis">
+          <div class="kpi"><div class="lbl">Par spread</div><div class="val" id="k-par">—</div><div class="sous" id="k-par-s"></div></div>
+          <div class="kpi"><div class="lbl">Present value</div><div class="val" id="k-pv">—</div><div class="sous" id="k-pv-s"></div></div>
+          <div class="kpi"><div class="lbl">Delta</div><div class="val" id="k-delta">—</div><div class="sous" id="k-delta-s"></div></div>
+        </div>
+        <div class="grille-res">
+          <div class="carte-res"><h2>Sensitivities</h2>
+            <p class="aide">Bump and revalue, in dollars. repo01: borrow +1 bp on every pillar; OIS01 and box01 likewise; dividends: all
+              amounts +1 %.</p>
+            <div class="defile"><table id="t-gr"><thead><tr><th>measure</th><th>value</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="carte-res"><h2>Scenarios</h2>
+            <p class="aide">P&amp;L of the trade under each shock, the others unchanged.</p>
+            <div class="defile"><table id="t-sc"><thead><tr><th>scenario</th><th>P&amp;L ($)</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="carte-res"><h2>Bucketed repo and OIS sensitivities</h2>
+            <p class="aide">+1 bp on one pillar at a time ($).</p>
+            <div class="graphe haut" id="g-bk"></div></div>
+          <div class="carte-res"><h2>Par spread by maturity</h2>
+            <p class="aide">Exact par spread and the approximation <m>r_s-z-(1-\alpha)y</m>.</p>
+            <div class="graphe haut" id="g-term"></div></div>
+        </div>
+        <div class="carte-res">
+          <h2>Cash flows</h2>
+          <p class="aide">Per period: OIS discount factor at the payment date, forwards at the start and end, dividends paid, and the present
+            value of each leg ($). <m>\text{performance}=q\big(P(e)(F(e)-F(a))+\alpha P(e)\textstyle\sum D\big)</m>,
+            <m>\text{funding}=-q\,F(a)\big(P(a)-P(e)\big)</m>, <m>\text{spread}=-q\,s\,F(a)\,\delta\,P(e)</m>.</p>
+          <div class="defile"><table class="tab-res" id="t-cf"><thead><tr><th>start</th><th>end</th><th>P(end)</th><th>F(start)</th><th>F(end)</th><th>dividends</th><th>performance</th><th>funding</th><th>spread</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== FUTURES AND BASKETS ============================== -->
+  <section class="vue" id="futures" hidden>
+    <div class="carte-res">
+      <h2>SPX futures and the futures–TRS basis</h2>
+      <p class="aide">Fair futures price on the box curve and the SPX dividend strip. Type a market price to get its implied repo: a TRS to
+        the same date should trade at that repo over OIS. Dates: third Friday of the month; maturities from 3 January 2024.</p>
+      <div class="defile"><table class="tab-res" id="t-fut"><thead><tr><th>contract</th><th>T</th><th>fair price</th><th>basis to spot</th><th>market price</th><th>implied repo</th><th>OIS</th><th>repo − OIS (bp)</th><th>TRS par to that date (bp)</th></tr></thead><tbody></tbody></table></div>
+    </div>
+    <div class="espace" style="margin-top:20px">
+      <aside class="panneau reglages">
+        <h3>Basket swap</h3>
+        <div class="champ"><label for="b-not">Notional ($)</label><input type="number" id="b-not" value="100000000" step="10000000"></div>
+        <div class="champ"><label for="b-mat">Maturity (years)</label><input type="number" id="b-mat" value="1" step="0.25"></div>
+        <div class="champ"><label for="b-freq">Resets per year</label><select id="b-freq"><option>1</option><option>2</option><option selected>4</option><option>12</option></select></div>
+        <p class="aide">Weights in %, fixed quantities at inception. The basket par spread is the annuity-weighted average of the names'
+          par spreads.</p>
+        <div class="liste-noms" id="b-noms"></div>
+        <div class="btns"><button type="button" class="btn creux" id="b-sans">Without BYND</button></div>
+        <div class="etat" id="b-etat"></div>
+      </aside>
+      <div class="resultats">
+        <div class="kpis">
+          <div class="kpi"><div class="lbl">Basket par spread</div><div class="val" id="k-bpar">—</div><div class="sous" id="k-bpar-s"></div></div>
+          <div class="kpi"><div class="lbl">repo01 of the basket</div><div class="val" id="k-brepo">—</div><div class="sous">$ per bp, receiver</div></div>
+        </div>
+        <div class="carte-res"><h2>Contributions</h2>
+          <div class="graphe haut" id="g-bas"></div>
+          <div class="defile"><table id="t-bas"><thead><tr><th>name</th><th>weight</th><th>par (bp)</th><th>contribution (bp)</th><th>repo01 ($)</th></tr></thead><tbody></tbody></table></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== CANCELLABLE ============================== -->
+  <section class="vue" id="canc" hidden>
+    <div class="remarque">
+      <h2>A swap that one side can cancel</h2>
+      <p>On a special stock the receiver of the total return pays a <b>negative</b> spread: the bank passes on part of the lending fee.
+        If the fee falls, the receiver would like to leave and re-enter at a better spread; a cancellable TRS gives that right at
+        each reset. Its value depends on the dynamics of the <b>specialness</b> <m>X</m>, the fee over general collateral, here a CIR
+        process calibrated to the implied fee curve of <b id="cn-nom">CVNA</b>. Three methods: the closed form (swap without the right),
+        a Crank–Nicolson PDE and Longstaff–Schwartz Monte Carlo.</p>
+    </div>
+    <div class="espace">
+      <aside class="panneau reglages">
+        <h3>Contract</h3>
+        <div class="champ"><label for="n-mat">Maturity (years)</label><input type="number" id="n-mat" value="2" step="0.25"></div>
+        <div class="champ"><label for="n-freq">Resets per year</label><select id="n-freq"><option>2</option><option selected>4</option><option>12</option></select></div>
+        <div class="champ"><label for="n-hold">Right held by</label><select id="n-hold"><option value="receiver" selected>receiver of the total return</option><option value="payer">payer of the total return</option></select></div>
+        <label class="case"><input type="checkbox" id="n-par" checked> Spread = fair spread of the plain swap</label>
+        <div class="champ"><label for="n-spr">Spread (bp)</label><input type="number" id="n-spr" value="-400" step="10" disabled></div>
+        <h3>Specialness (CIR)</h3>
+        <div class="champ"><label for="n-cal">Calibration</label><select id="n-cal"></select></div>
+        <div class="champ"><label for="n-x0">x₀</label><input type="number" id="n-x0" step="0.001"></div>
+        <div class="champ"><label for="n-k">κ</label><input type="number" id="n-k" step="0.05"></div>
+        <div class="champ"><label for="n-th">θ</label><input type="number" id="n-th" step="0.005"></div>
+        <div class="champ"><label for="n-sig">σ</label><input type="number" id="n-sig" step="0.05"></div>
+        <h3>Numerics</h3>
+        <div class="champ"><label for="n-nx">PDE grid points</label><input type="number" id="n-nx" value="300" step="50"></div>
+        <div class="champ"><label for="n-np">LSMC paths</label><input type="number" id="n-np" value="40000" step="10000"></div>
+        <div class="champ"><label for="n-seed">Seed</label><input type="number" id="n-seed" value="7"></div>
+        <div class="btns"><button type="button" class="btn" id="n-go">Compute</button></div>
+        <div class="etat" id="n-etat"></div>
+      </aside>
+      <div class="resultats">
+        <div class="kpis">
+          <div class="kpi"><div class="lbl">Value of the right (PDE)</div><div class="val" id="k-npde">—</div><div class="sous" id="k-npde-s"></div></div>
+          <div class="kpi"><div class="lbl">Value of the right (LSMC)</div><div class="val" id="k-nmc">—</div><div class="sous" id="k-nmc-s"></div></div>
+          <div class="kpi"><div class="lbl">Fair spread</div><div class="val" id="k-nfair">—</div><div class="sous" id="k-nfair-s"></div></div>
+        </div>
+        <div class="grille-res">
+          <div class="carte-res"><h2>Value today against the specialness</h2>
+            <p class="aide">PDE solution at <m>t=0</m> per unit notional, with and without the right; the vertical line is today's <m>x_0</m>.</p>
+            <div class="graphe haut" id="g-nU"></div></div>
+          <div class="carte-res"><h2>Calibration</h2>
+            <p class="aide">Implied fee over GC (borrow curve minus the GC level) and the CIR average fee <m>-\ln A(T,x_0)/T</m>.</p>
+            <div class="graphe haut" id="g-ncal"></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== SECURITIES LENDING ============================== -->
+  <section class="vue" id="pret" hidden>
+    <div class="espace">
+      <aside class="panneau reglages">
+        <h3>Desk</h3>
+        <div class="champ"><label for="p-lim">Balance-sheet limit ($, empty = none)</label><input type="number" id="p-lim" value="" step="1000000"></div>
+        <div class="champ"><label for="p-gc">GC fee (bp)</label><input type="number" id="p-gc" value="25" step="5"></div>
+        <div class="champ"><label for="p-pow">Fee-curve exponent p</label><input type="number" id="p-pow" value="1.5" step="0.1"></div>
+        <p class="aide">Client <b>long</b> TRS: the desk buys the stock (inventory). Client <b>short</b>: the desk sells short and must
+          borrow. Netting, then inventory, then the street, cheapest tranche first; a failed delivery costs a buy-in. Supply,
+          utilisation and book are illustrative assumptions; the market fee is the option-implied one.</p>
+        <div class="champ"><label for="p-nom">Fee curve of</label><select id="p-nom"></select></div>
+        <div class="etat" id="p-etat"></div>
+      </aside>
+      <div class="resultats">
+        <div class="carte-res"><h2>Book and supply</h2>
+          <div class="defile"><table class="tab-res" id="t-livre"><thead><tr><th>name</th><th>price</th><th>implied fee (bp)</th><th>lendable (m shares)</th><th>utilisation</th><th>firm inventory</th><th>client long</th><th>client short</th></tr></thead><tbody></tbody></table></div></div>
+        <div class="kpis">
+          <div class="kpi"><div class="lbl">Annual borrow cost</div><div class="val" id="k-pcost">—</div><div class="sous" id="k-pcost-s"></div></div>
+          <div class="kpi"><div class="lbl">Lending revenue</div><div class="val" id="k-prev">—</div><div class="sous">spare inventory lent to the street</div></div>
+          <div class="kpi"><div class="lbl">Failed deliveries</div><div class="val" id="k-pfail">—</div><div class="sous" id="k-pfail-s"></div></div>
+        </div>
+        <div class="grille-res">
+          <div class="carte-res"><h2>Allocation</h2>
+            <div class="defile"><table id="t-alloc"><thead><tr><th>name</th><th>net short</th><th>internal</th><th>street</th><th>fee paid (bp)</th><th>cost ($/yr)</th><th>without netting</th><th>fails</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="carte-res"><h2 id="t-fee">Fee curve</h2>
+            <p class="aide"><m>\mathrm{fee}(u)=\mathrm{gc}+a\big(u/(1-u)\big)^p</m>, calibrated so that the fee at the market utilisation is the
+              implied fee; the desk's borrow moves along the curve.</p>
+            <div class="graphe haut" id="g-fee"></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== HEDGE AND TAXES ============================== -->
+  <section class="vue" id="strat" hidden>
+    <div class="remarque">
+      <h2>The spread depends on how the bank holds the stock</h2>
+      <p>After Gabrielli, Pallavicini and Scoleri (Risk, 2020). <b>Buy and hold</b>: the stock is funded at the treasury rate <m>f</m> and
+        the dividends are taxed at <m>\rho_I</m>. <b>Stock lending</b>: the stock is lent against <m>(1+\alpha)S</m> of cash collateral paid
+        at <m>c</m>, earning the fee <m>\ell</m>, and a fraction <m>\rho_B</m> of the dividends is lost. A blend <m>w</m> of the two gives the
+        carry rate <m>z=w(-\alpha f+(1+\alpha)c-\ell)+(1-w)f</m>. A transaction tax <m>\tau</m> is paid on the shares bought at each reset.</p>
+    </div>
+    <div class="espace">
+      <aside class="panneau reglages">
+        <div class="champ"><label for="s-nom">Underlying</label><select id="s-nom"></select></div>
+        <div class="champ"><label for="s-mat">Maturity (years)</label><input type="number" id="s-mat" value="1" step="0.25"></div>
+        <div class="champ"><label for="s-w">Stock-lending weight w</label><input type="number" id="s-w" value="0.5" step="0.1"></div>
+        <div class="champ"><label for="s-f">Treasury spread f − c (bp)</label><input type="number" id="s-f" value="40" step="5"></div>
+        <div class="champ"><label for="s-a">Haircut α</label><input type="number" id="s-a" value="0.05" step="0.01"></div>
+        <div class="champ"><label for="s-l">Lending fee ℓ (bp)</label><input type="number" id="s-l" value="0" step="10"></div>
+        <div class="champ"><label for="s-rb">Repo dividend tax ρ<sub>B</sub></label><input type="number" id="s-rb" value="0.05" step="0.01"></div>
+        <div class="champ"><label for="s-ri">Investor dividend tax ρ<sub>I</sub></label><input type="number" id="s-ri" value="0.15" step="0.01"></div>
+        <div class="champ"><label for="s-rt">Contractual dividend share ρ<sub>T</sub></label><input type="number" id="s-rt" value="0" step="0.01"></div>
+        <div class="champ"><label for="s-tau">Transaction tax τ (bp)</label><input type="number" id="s-tau" value="10" step="5"></div>
+        <div class="champ"><label for="s-vol">Volatility (puts, E[1/S])</label><input type="number" id="s-vol" value="0.25" step="0.05"></div>
+        <div class="btns"><button type="button" class="btn creux" id="s-mkt">Stock lending at the implied fee</button></div>
+        <div class="etat" id="s-etat"></div>
+      </aside>
+      <div class="resultats">
+        <div class="kpis">
+          <div class="kpi"><div class="lbl">Par spread K</div><div class="val" id="k-sK">—</div><div class="sous" id="k-sK-s"></div></div>
+          <div class="kpi"><div class="lbl">Market par (implied repo)</div><div class="val" id="k-smkt">—</div><div class="sous" id="k-smkt-s"></div></div>
+        </div>
+        <div class="grille-res">
+          <div class="carte-res"><h2>K against the repo dividend tax</h2><div class="graphe haut" id="g-s1"></div></div>
+          <div class="carte-res"><h2>K against the blend w</h2><div class="graphe haut" id="g-s2"></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== COLLATERAL ============================== -->
+  <section class="vue" id="xva" hidden>
+    <div class="remarque">
+      <h2>When the TRS is not fully collateralised</h2>
+      <p>After Lou (2018). The unsecured part <m>W=V-L</m> of the value is funded at the rate of the party that owes it, which makes the
+        pricing equation non-linear:</p>
+      <md>\partial_tV+(r_s-q)S\partial_SV+\tfrac12\sigma^2S^2\partial_{SS}V-rL-r_w(V-L)=0,\qquad r_w=r_b\mathbf 1_{W\le0}+r_c\mathbf 1_{W&gt;0}.</md>
+      <p>Full CSA: <m>L=V</m>, discounting at OIS. No CSA: <m>L=0</m>. Repo-style margin: <m>L_t=S_0-S_t+r_fM_0t</m>. One-period TRS from the
+        bank's side; the adjustment <m>U=V^\star-V</m> splits into cva, dva, cfa and dfa. With the defaults (Lou's Table 3) the adjustments
+        come out about twice the published ones; with <b>σ = 25 %</b> they match within 2–4 %.</p>
+    </div>
+    <div class="espace">
+      <aside class="panneau reglages">
+        <div class="champ"><label for="x-S">S₀ = M₀</label><input type="number" id="x-S" value="100"></div>
+        <div class="champ"><label for="x-sig">σ</label><input type="number" id="x-sig" value="0.5" step="0.05"></div>
+        <div class="champ"><label for="x-T">T</label><input type="number" id="x-T" value="1" step="0.25"></div>
+        <div class="champ"><label for="x-r">r (OIS)</label><input type="number" id="x-r" value="0.10" step="0.005"></div>
+        <div class="champ"><label for="x-rs">r<sub>s</sub> (repo)</label><input type="number" id="x-rs" value="0.12" step="0.005"></div>
+        <div class="champ"><label for="x-q">q</label><input type="number" id="x-q" value="0" step="0.005"></div>
+        <div class="champ"><label for="x-rf">r<sub>f</sub> (funding leg)</label><input type="number" id="x-rf" value="0.12131" step="0.001"></div>
+        <div class="champ"><label for="x-rb">r<sub>b</sub> (bank)</label><input type="number" id="x-rb" value="0.12" step="0.005"></div>
+        <div class="champ"><label for="x-rc">r<sub>c</sub> (client)</label><input type="number" id="x-rc" value="0.15" step="0.005"></div>
+        <div class="champ"><label for="x-sb">s<sub>b</sub> (credit part)</label><input type="number" id="x-sb" value="0.017" step="0.001"></div>
+        <div class="champ"><label for="x-sc">s<sub>c</sub> (credit part)</label><input type="number" id="x-sc" value="0.042" step="0.001"></div>
+        <div class="champ"><label for="x-n">Grid (n<sub>S</sub> = n<sub>t</sub>)</label><input type="number" id="x-n" value="300" step="100"></div>
+        <div class="btns"><button type="button" class="btn" id="x-go">Compute</button><button type="button" class="btn creux" id="x-25">σ = 25 %</button></div>
+        <div class="etat" id="x-etat"></div>
+      </aside>
+      <div class="resultats">
+        <div class="carte-res"><h2>Values and adjustments</h2>
+          <p class="aide">"sum" is <m>\mathrm{cva}-\mathrm{dva}+\mathrm{cfa}-\mathrm{dfa}</m>, to compare with <m>V^\star-V</m>; "Lou V" is the value printed in
+            his Table 3 (σ = 50 % stated). Margin: repo-style, reset continuously here, daily in Lou's tree.</p>
+          <div class="defile"><table id="t-xva"><thead><tr><th>case</th><th>V</th><th>V*</th><th>cva</th><th>dva</th><th>cfa</th><th>dfa</th><th>V* − V</th><th>sum</th><th>Lou V</th></tr></thead><tbody></tbody></table></div></div>
+        <div class="carte-res"><h2>Value against the volatility, no CSA</h2>
+          <p class="aide">The adjustment scales with the volatility of the exposure.</p>
+          <div class="graphe haut" id="g-xva"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== THEORY ============================== -->
+  <section class="vue texte" id="theorie" hidden>
+    <ul class="sommaire">
+      <li><a href="#theorie/l-principe">1. Pricing principle</a></li><li><a href="#theorie/l-box">2. Box curve and index carry</a></li>
+      <li><a href="#theorie/l-repo">3. Implied repo of stocks</a></li><li><a href="#theorie/l-trs">4. TRS legs and par spread</a></li>
+      <li><a href="#theorie/l-fut">5. Futures and baskets</a></li><li><a href="#theorie/l-canc">6. Cancellable TRS</a></li>
+      <li><a href="#theorie/l-pret">7. Securities lending</a></li><li><a href="#theorie/l-gps">8. Hedge and taxes</a></li>
+      <li><a href="#theorie/l-xva">9. Collateral</a></li><li><a href="#theorie/l-valid">10. Validation</a></li>
+      <li><a href="rapport/report.pdf">Full report (PDF)</a></li>
+    </ul>
+
+    <h2 id="l-principe">1. Pricing principle</h2>
+    <p>The bank that pays the total return hedges by holding the stock and financing it in repo at <m>r_s</m>. With the TRS collateralised in
+      cash at the OIS rate <m>r</m>, replication gives (Lou, 2018)</p>
+    <md>\partial_tV+(r_s-q)S\,\partial_SV+\tfrac12\sigma^2S^2\partial_{SS}V-rV=0:</md>
+    <p>the stock <b>grows at the repo rate</b> and the trade is <b>discounted at OIS</b>. The financing cost belongs to the security leg,
+      <m>\mathrm{fva}=(e^{\int(r_s-r)}-1)S</m>, not to the discounting of the funding leg. The stock's financing curve is
+      <m>P_f(t)=P_{\text{box}}(t)e^{b(t)t}</m> and its forward, with discrete dividends <m>D_j</m> at <m>t_j</m>,</p>
+    <md>F(t)=\frac{S-\sum_{t_j\le t}D_jP_f(t_j)}{P_f(t)}.</md>
+
+    <h2 id="l-box">2. Box curve and index carry</h2>
+    <p>For European index options, <m>C(K)-P(K)=P_{\text{box}}(T)\big(F(T)-K\big)</m>. A weighted regression of <m>C-P</m> on <m>K</m> near the
+      money gives the discount factor (slope) and the forward (intercept) of each expiry, with no assumption on dividends; a
+      Nelson–Siegel fit smooths the zero rates. The index dividends follow: <m>\mathrm{PV}_D(T)=S-P_{\text{box}}(T)F(T)</m>, with the spot
+      extrapolated to <m>T=0</m> from the first expiries to remove the asynchrony between the index print and the option quotes.</p>
+
+    <h2 id="l-repo">3. Implied repo of single stocks</h2>
+    <p>Single-stock options are American: parity is only a pair of inequalities, and a European inversion overstates the borrow by the
+      early-exercise premia (about 50 bp at one year on liquid names). For each expiry we price the at-the-money call and put on a
+      Cox–Ross–Rubinstein tree with <b>escrowed dividends</b> (a tree on <m>X=S-\mathrm{PV}(D)</m>, early exercise checked on <m>S</m>) and
+      carry <m>z_{\text{box}}+b</m>, and solve for the <m>b</m> that reproduces the market <m>C-P</m>. Volatility cancels to first order.</p>
+    <p>An error <m>\delta</m> on the quoted spot moves the implied borrow by about <m>\delta/T</m>. Regressing <m>b(T)T</m> on <m>T</m> over the
+      first six months estimates <m>\delta</m> (the intercept); the spot is corrected and the inversion repeated. Dividends are an input: from
+      options alone, a step at each ex-date and a slope in <m>T</m> are nearly collinear, and a fit trades a lower dividend for a higher
+      borrow (the report shows the test).</p>
+
+    <h2 id="l-trs">4. TRS legs and the par spread</h2>
+    <p>On a period <m>[a,e]</m> of length <m>\delta</m>, per share, with OIS discount factors <m>P</m>:</p>
+    <md>\text{performance}=P(e)\big(F(e)-F(a)\big)+\alpha P(e)\!\!\sum_{a&lt;t_j\le e}\!\!D_j,\qquad\text{funding}=F(a)\big(P(a)-P(e)\big),\qquad\text{annuity}=F(a)\,\delta\,P(e).</md>
+    <p>(<m>S_a</m> is known at <m>a</m> and paid at <m>e</m>, worth <m>P(e)F(a)</m> today; the floating coupon on <m>S_a</m> is worth
+      <m>F(a)(P(a)-P(e))</m>.) The par spread sets the sum to zero and is close to</p>
+    <md>s^\star\approx r_s(T)-z(T)-(1-\alpha)\,y(T):</md>
+    <p>the repo spread over OIS minus the dividends kept by the payer. A seasoned trade uses the last fixing and the rate fixed for the
+      current period. The bullet TRS (no reset) is checked against QuantLib's <code>EquityTotalReturnSwap</code> to <m>10^{-10}</m>.</p>
+
+    <h2 id="l-fut">5. Futures and baskets</h2>
+    <p>With deterministic rates the futures price is the forward; inverting it for a flat repo gives the implied repo, and a TRS to the
+      same date should trade at that repo over OIS: the futures–TRS basis. A basket TRS on fixed quantities has legs that are sums of
+      the names' legs, so</p>
+    <md>s^\star_{\text{basket}}=\frac{\sum_kq_kA_ks_k^\star}{\sum_kq_kA_k},\qquad A_k=\textstyle\sum_iF_k(a_i)\,\delta_i\,P(e_i).</md>
+
+    <h2 id="l-canc">6. Cancellable TRS</h2>
+    <p>The specialness <m>X</m> follows <m>\mathrm dX=\kappa(\theta-X)\,\mathrm dt+\sigma\sqrt X\,\mathrm dW</m>, and the stock's financing rate is
+      <m>z_{\text{box}}+b_{GC}+X</m>. Per unit notional, with <m>V_k=S_{T_k}U_k(X_{T_k})</m>,</p>
+    <md>U_k=h_k+c_k\,\mathbb E_k\big[e^{-\int_{T_k}^{T_{k+1}}X}U_{k+1}\big],\qquad U_n=0,</md>
+    <p>where <m>h_k</m> holds the funding and spread legs. Without the right, <m>U_0</m> is a sum of CIR bonds
+      <m>A(\tau)e^{-B(\tau)x}</m> (closed form). With it, <m>U_k\leftarrow\max(U_k,0)</m> (receiver) or <m>\min(U_k,0)</m> (payer) at each
+      reset <m>k\ge1</m>. PDE: <m>\partial_tu+\kappa(\theta-x)\partial_xu+\tfrac12\sigma^2x\partial_{xx}u-xu=0</m> by Crank–Nicolson, with two
+      implicit half-steps after each exercise date (Rannacher). LSMC: cubic regression in <m>X</m> on simulated paths; its estimated exercise
+      policy is sub-optimal, so it is biased low.</p>
+
+    <h2 id="l-pret">7. Securities lending</h2>
+    <p>Client trades are netted by name; the inventory covers the remaining borrow at no fee; the street supplies the rest in tranches
+      of increasing fee <m>\mathrm{fee}(u)=\mathrm{gc}+a(u/(1-u))^p</m>. The allocation minimises the fees plus a buy-in cost for failed
+      deliveries under an optional limit on the value borrowed; since the buy-in cost is proportional to value, filling the cheapest
+      tranches first is optimal (the Python solves the linear programme with HiGHS and finds the same solution).</p>
+
+    <h2 id="l-gps">8. Hedge and taxes</h2>
+    <p>Gabrielli, Pallavicini and Scoleri give, for a constant-notional TRS collateralised at <m>c</m>,</p>
+    <md>K=\frac{\sum_ix_iP(T_i)Z(T_i)-\sum_ix_iP(T_i)L(T_i)+\mathcal Q}{\sum_ix_iP(T_i)},\qquad Z(T_i)=\frac1{x_i}\Big(\frac{P_z(T_{i-1})}{P_z(T_i)}-1\Big),</md>
+    <p>where <m>z</m> is the carry rate of the hedge and <m>\mathcal Q</m> collects the dividends kept, <m>\mathbb E[D_k/S_{T_{i-1}}]\big(1-\rho_T-(1-\rho)\,\text{roll}\big)</m>,
+      and the transaction tax <m>\tau\big(1+\sum_i\mathrm{Put}(T_{i-1},T_i)\big)</m> on the shares bought at each reset.</p>
+
+    <h2 id="l-xva">9. Collateral and valuation adjustments</h2>
+    <p>Lou's equation (8) above is solved by Crank–Nicolson in <m>\ln S</m> with the switch of <m>r_w</m> read from the previous time level, and
+      the adjustment by four linear PDEs <m>\partial_tU_i+\mathcal AU_i-r_wU_i+\gamma_i(V^\star-L)=0</m> with
+      <m>\gamma=s_c\mathbf 1_{W&gt;0},-s_b\mathbf 1_{W\le0},\mu_c\mathbf 1_{W&gt;0},-\mu_b\mathbf 1_{W\le0}</m>. With <m>r_b=r_c</m> the problem is
+      linear and has exact solutions, which the solver recovers to <m>10^{-4}</m> with second-order convergence.</p>
+
+    <h2 id="l-valid">10. Validation</h2>
+    <ul>
+      <li>Bullet TRS against QuantLib 1.44: NPV and fair margin equal to <m>10^{-10}</m> on four cases.</li>
+      <li>Par spread zeroes the NPV; equals the simple-compounded repo spread without dividends; zero when repo = OIS.</li>
+      <li>Cancellable: PDE = closed form without the right; LSMC within its error of the PDE; rights of the right sign.</li>
+      <li>Collateral PDE: exact cases and the sum of the adjustments.</li>
+      <li>This page's engine against the Python: par spreads to <m>10^{-2}</m> bp, cancellable and collateral values to the last digit shown.</li>
+      <li>Limits: deterministic rates for the linear products, ORATS rate as an OIS proxy, dividends held at the declared amount, illustrative
+        securities-lending supply. The <a href="rapport/report.pdf">report</a> gives the details and all the tables.</li>
+    </ul>
+  </section>
+
+  <section class="vue" id="code" hidden></section>
+</main>
+
+<footer><div class="page">
+  <span>© 2026 Mohammed-Yassine Barnicha · MIT licence · computed in the browser · option data: ORATS, 3 January 2024</span>
+  <span><a href="rapport/report.pdf">Report (PDF)</a></span>
+</div></footer>
+
+<script>
+/*__GRAPHE__*/
+</script>
+<script>
+/*__UI__*/
+</script>
+<script type="text/plain" id="src-d1">
+/*__DELTA__*/
+</script>
+<script type="text/plain" id="src-don">
+/*__DON__*/
+</script>
+<script type="text/plain" id="src-travail">
+// ---- worker thread: cancellable TRS and collateral PDE ----
+self.onmessage = ev => {
+  const {id, type, e} = ev.data;
+  try {
+    let res;
+    if (type === "canc") {
+      const ois = new D1.ZeroCurve(DONNEES.ois.t, DONNEES.ois.z), box = new D1.ZeroCurve(DONNEES.box.t, DONNEES.box.z);
+      const p = Object.assign({lam: 0, mu_j: 0}, e.p), base = {maturity: e.mat, freq: e.freq, spread: 0, holder: null, bgc: DONNEES.b_gc, ois, box};
+      const fairPlain = D1.cancFair(base, p, "closed");
+      const s = e.spread == null ? fairPlain : e.spread;
+      const plain = Object.assign({}, base, {spread: s}), right = Object.assign({}, base, {spread: s, holder: e.holder});
+      const closed = D1.cancClosed(plain, p), pdeP = D1.cancPDE(plain, p, e.nx), pdeR = D1.cancPDE(right, p, e.nx);
+      const mc = D1.cancLSMC(right, p, e.np, 20, e.seed);
+      const ann = D1.cancAnnuity(base, p);
+      // fair spread of the cancellable swap: bisection on the PDE
+      const g = x => D1.cancPDE(Object.assign({}, right, {spread: x}), p, e.nx).value;
+      let a = -3, b = 3, ga = g(a);
+      for (let k = 0; k < 50; k++) { const m = 0.5 * (a + b), gm = g(m); if ((gm > 0) === (ga > 0)) { a = m; ga = gm; } else b = m; }
+      const T = [], fee = [], cir = [];
+      for (let k = 1; k <= 40; k++) { const t = 2.1 * k / 40; T.push(t); cir.push(-Math.log(D1.cirA(t, p.x0, p)) / t); }
+      res = {fairPlain, s, closed, plainPde: pdeP.value, right: pdeR.value - pdeP.value, rightRaw: pdeR.value, mc, mcRight: mc.value - closed,
+        ann, fairRight: 0.5 * (a + b), xs: pdeR.xs, Ur: pdeR.U, Up: pdeP.U, T, cir};
+    } else if (type === "xva") {
+      res = [];
+      for (const coll of ["csa", "none", "margin"]) for (const payer of [true, false]) res.push({coll, payer, r: D1.xvaSolve(e.x, payer, coll, e.n, e.n)});
+      const sig = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6];
+      res = {rows: res, sig, curve: sig.map(s => { const y = Object.assign({}, e.x, {sigma: s}); return [D1.xvaSolve(y, true, "none", 150, 150).v, D1.xvaSolve(y, false, "none", 150, 150).v]; })};
+    }
+    self.postMessage({id, ok: true, res});
+  } catch (err) { self.postMessage({id, ok: false, msg: String(err && err.message || err)}); }
+};
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {lireNombre, differe} = UI;
+const D1 = (new Function(document.getElementById("src-d1").textContent + "\n;return D1;"))();
+const DON = (new Function(document.getElementById("src-don").textContent + "\n;return DONNEES;"))();
+const NOMS = Object.keys(DON.names);
+const bpf = (v, d = 1) => !isFinite(v) ? "—" : (v * 1e4).toFixed(d) + " bp";
+const usd = v => !isFinite(v) ? "—" : (v < 0 ? "\u2212\u2060" : "") + "$" + Math.abs(v).toLocaleString("en-US", {maximumFractionDigits: 0});
+const num = (v, d = 2) => !isFinite(v) ? "—" : v.toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d});
+const signe = v => v < 0 ? "neg" : v > 0 ? "pos" : "";
+const etat = (id, msg, cls) => { $(id).textContent = msg; $(id).className = "etat" + (cls ? " " + cls : ""); };
+const OIS = new D1.ZeroCurve(DON.ois.t, DON.ois.z), BOX = new D1.ZeroCurve(DON.box.t, DON.box.z);
+const remplir = (sel, noms, val) => { $(sel).innerHTML = noms.map(n => `<option${n === val ? " selected" : ""}>${n}</option>`).join(""); };
+
+// ---------- worker ----------
+const travail = UI.travailleur("src-d1", "src-don", "src-travail");
+let num_ = 0; const attente = {};
+travail.onmessage = ev => { const m = ev.data, f = attente[m.id]; if (!f) return; delete attente[m.id]; f(m); };
+const demander = (type, e) => new Promise(r => { const id = ++num_; attente[id] = r; travail.postMessage({id, type, e}); });
+
+// ================= CURVES =================
+remplir("c-nom", NOMS, "AAPL");
+$("c-gc").textContent = bpf(DON.b_gc);
+const tab = (t0, t1, n) => Array.from({length: n + 1}, (_, k) => t0 + (t1 - t0) * k / n);
+function resumeNom(n) {
+  const d = DON.names[n], rc = new D1.RepoCurve(d.repo.t, d.repo.b), m = D1.marketFrom(DON, n);
+  const or1 = D1.interp(1, d.repo.t, d.orats);
+  return {n, d, m, b3: rc.avg(0.25), b1: rc.avg(1), fee: rc.avg(1) - DON.b_gc, ro: m.repoSpread(1), or1};
+}
+function courbes() {
+  const n = $("c-nom").value, r = resumeNom(n), d = r.d, ts = tab(0.02, 6, 120);
+  $("k-box").textContent = (100 * BOX.zero(1)).toFixed(2) + " %"; $("k-box-s").textContent = `OIS proxy ${(100 * OIS.zero(1)).toFixed(2)} %, basis ${bpf(BOX.zero(1) - OIS.zero(1))}`;
+  $("k-b1").textContent = bpf(r.b1); $("k-b1-s").textContent = `${n}: fee over GC ${bpf(r.fee)} · ORATS ${bpf(r.or1)}`;
+  $("k-ro").textContent = bpf(r.ro);
+  Graphe.tracer($("g-box"), {series: [
+    {nom: "box, each expiry", x: DON.box_points.map(p => p.T), y: DON.box_points.map(p => 100 * p.z), type: "points", rayon: 2, couleur: "c1"},
+    {nom: "box, Nelson–Siegel", x: ts, y: ts.map(t => 100 * BOX.zero(t)), couleur: "c1", epaisseur: 2.5},
+    {nom: "ORATS rate (OIS proxy)", x: ts, y: ts.map(t => 100 * OIS.zero(t)), couleur: "c4", tirets: true, epaisseur: 2}],
+    xlab: "maturity (years)", ylab: "zero rate (%)", ymin: 3.4, ymax: 6.4, yfmt: v => v.toFixed(1)});
+  const T = d.repo.t, rc = new D1.RepoCurve(d.repo.t, d.repo.b), tt = tab(T[0], T[T.length - 1], 80);
+  const big = Math.max(...d.repo.b.map(Math.abs)) > 0.02, sc = big ? 100 : 1e4, un = big ? "%" : "bp";
+  const series = [{nom: "spot corrected", x: T, y: d.repo.b.map(v => sc * v), type: "points", rayon: 3, couleur: "c1"},
+    {nom: "curve b(T)", x: tt, y: tt.map(t => sc * rc.avg(t)), couleur: "c1", epaisseur: 2.5}];
+  if ($("c-raw").checked) series.push({nom: "raw", x: T, y: d.b_raw.map(v => sc * v), type: "points", rayon: 2, couleur: "c6"});
+  if ($("c-eu").checked) series.push({nom: "European parity", x: T, y: d.b_euro.map(v => v == null ? NaN : sc * v), type: "points", rayon: 2, couleur: "c5"});
+  if ($("c-orats").checked) series.push({nom: "ORATS", x: T, y: d.orats.map(v => sc * v), couleur: "c4", tirets: true, epaisseur: 2});
+  series.push({nom: "GC level", x: [T[0], T[T.length - 1]], y: [sc * DON.b_gc, sc * DON.b_gc], couleur: "c3", tirets: true, epaisseur: 1.2});
+  $("t-borrow").textContent = `Implied borrow of ${n} (${un})`;
+  const ys = series.slice(0, 2).flatMap(s => s.y).filter(isFinite), lo = Math.min(...ys), hi = Math.max(...ys), pad = Math.max(0.25 * (hi - lo), big ? 1 : 15);
+  Graphe.tracer($("g-borrow"), {series, xlab: "maturity (years)", ylab: `borrow over box (${un})`, ymin: lo - pad, ymax: hi + pad, yfmt: v => v.toFixed(big ? 1 : 0)});
+  Graphe.tracer($("g-spx"), {series: [{nom: "from the forwards", x: DON.spx.T, y: DON.spx.pv, couleur: "c1", epaisseur: 2.5}],
+    xlab: "maturity (years)", ylab: "PV of dividends (index points)", yfmt: v => v.toFixed(0)});
+  const tf = tab(0.01, Math.min(2.1, T[T.length - 1] + 0.05), 200), m = r.m;
+  $("t-fwd").textContent = `Forward and repo rate of ${n}`;
+  Graphe.tracer($("g-fwd"), {series: [{nom: "forward / spot", x: tf, y: tf.map(t => m.forward(t) / m.spot), couleur: "c1", epaisseur: 2.5},
+    {nom: "repo rate r_s(T) − OIS (right scale ×10)", x: tf, y: tf.map(t => 1 + 10 * m.repoSpread(t)), couleur: "c4", tirets: true}],
+    xlab: "maturity (years)", ylab: "F(T) / S", yfmt: v => v.toFixed(3)});
+}
+function tableNoms() {
+  const rows = NOMS.map(resumeNom).sort((a, b) => a.b1 - b.b1);
+  $("t-noms").tBodies[0].innerHTML = rows.map(r => `<tr data-n="${r.n}" style="cursor:pointer"><td>${r.n}</td><td>${num(r.m.spot)}</td><td>${r.d.div.per_year ? r.d.div.amount + " × " + r.d.div.per_year + "/yr" : "—"}</td><td class="${signe(r.b3)}">${(1e4 * r.b3).toFixed(1)}</td><td class="${signe(r.b1)}">${(1e4 * r.b1).toFixed(1)}</td><td>${(1e4 * r.fee).toFixed(1)}</td><td>${(1e4 * r.ro).toFixed(1)}</td><td>${(1e4 * r.or1).toFixed(1)}</td></tr>`).join("");
+  $("t-noms").tBodies[0].onclick = ev => { const tr = ev.target.closest("tr"); if (tr) { $("c-nom").value = tr.dataset.n; courbes(); window.scrollTo({top: 0, behavior: "smooth"}); } };
+}
+["c-nom", "c-raw", "c-eu", "c-orats"].forEach(id => $(id).addEventListener("change", courbes));
+
+// ================= TRS =================
+remplir("t-nom", NOMS, "AAPL");
+$("t-par").onchange = () => { $("t-spr").disabled = $("t-par").checked; trs(); };
+$("t-seas").onchange = () => { $("t-seas-ch").hidden = !$("t-seas").checked; trs(); };
+let decale = false;
+function marcheTRS() {
+  let m = D1.marketFrom(DON, $("t-nom").value);
+  const ds = lireNombre($("t-ds"), 0), db = lireNombre($("t-db"), 0), dO = lireNombre($("t-do"), 0), dd = lireNombre($("t-dd"), 1);
+  if (ds) m = m.with({spot: m.spot * (1 + ds / 100)});
+  if (db) m = m.with({repo: m.repo.bumped(db * 1e-4)});
+  if (dO) m = m.with({ois: m.ois.bumped(dO * 1e-4)});
+  if (dd !== 1) m = m.with({divs: m.divs.with({scale: dd})});
+  decale = !!(ds || db || dO || dd !== 1);
+  return m;
+}
+function trs() {
+  try {
+    const m = marcheTRS(), m0 = D1.marketFrom(DON, $("t-nom").value);
+    const T = lireNombre($("t-mat"), NaN), f = +$("t-freq").value, al = lireNombre($("t-alpha"), 1), reset = $("t-reset").checked;
+    if (!(T > 0 && T <= 6)) throw new Error("maturity between 0 and 6 years");
+    if (!(al >= 0 && al <= 1.5)) throw new Error("α between 0 and 1.5");
+    const N = lireNombre($("t-not"), 1e7), q = N / m0.spot;
+    const seas = $("t-seas").checked;
+    const base = {quantity: q, maturity: T, freq: f, divPass: al, reset};
+    if (seas) Object.assign(base, {elapsed: lireNombre($("t-el"), 0), fixing: lireNombre($("t-fix"), m0.spot), accrued: lireNombre($("t-acc"), 0.05)});
+    if (seas && !(base.elapsed >= 0 && base.elapsed < 1 / f)) throw new Error("time elapsed: within the first period");
+    const par = D1.priceTRS(m0, Object.assign({}, base, {quantity: 1, spread: 0})).par;
+    const spread = $("t-par").checked ? par : lireNombre($("t-spr"), 0) * 1e-4;
+    if ($("t-par").checked) $("t-spr").value = (1e4 * par).toFixed(2);
+    const x = Object.assign({}, base, {spread}), v = D1.priceTRS(m, x), g = D1.greeks(m, x);
+    $("k-par").textContent = bpf(par, 2);
+    $("k-par-s").textContent = `approximation ${bpf(D1.parApprox(m0, T, al), 2)} · on the market of 3 Jan 2024`;
+    $("k-pv").textContent = usd(v.pv); $("k-pv-s").textContent = `spread ${bpf(spread, 2)}${decale ? " · shifted market" : ""}`;
+    $("k-delta").textContent = num(g.deltaShares, 0) + " sh."; $("k-delta-s").textContent = `quantity ${num(q, 0)} · cash delta per 1 % ${usd(g.cashDelta)}`;
+    const G = [["repo01 (borrow +1 bp)", g.repo01], ["OIS01", g.ois01], ["box01", g.box01], ["spread01", g.spread01], ["dividends +1 %", g.div1],
+      ["gamma per 1 % spot", g.gamma], ["performance leg", v.equity], ["funding leg", v.funding], ["spread leg", v.spreadLeg], ["annuity ($ per unit spread)", v.annuity]];
+    $("t-gr").tBodies[0].innerHTML = G.map(([k, y]) => `<tr><td>${k}</td><td class="${signe(y)}">${usd(y)}</td></tr>`).join("");
+    $("t-sc").tBodies[0].innerHTML = D1.scenarios(m, x).map(([k, y]) => `<tr><td>${k}</td><td class="${signe(y)}">${usd(y)}</td></tr>`).join("");
+    const br = D1.buckets(m, x, "repo"), bo = D1.buckets(m, x, "ois");
+    Graphe.tracer($("g-bk"), {series: [{nom: "repo pillar +1 bp", x: br.map(p => p[0]), y: br.map(p => p[1]), type: "points", rayon: 3, couleur: "c4"},
+      {nom: "OIS pillar +1 bp", x: bo.map(p => p[0]), y: bo.map(p => p[1]), type: "points", rayon: 3, couleur: "c1"}], xlab: "pillar (years)", ylab: "$", zero: true, yfmt: v => v.toFixed(0)});
+    const mats = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+    Graphe.tracer($("g-term"), {series: [{nom: "exact", x: mats, y: mats.map(t => 1e4 * D1.parSpread(m0, t, f, al)), couleur: "c1", marqueurs: true, epaisseur: 2.5},
+      {nom: "approximation", x: mats, y: mats.map(t => 1e4 * D1.parApprox(m0, t, al)), couleur: "c4", tirets: true}], xlab: "maturity (years)", ylab: "par spread (bp)", yfmt: v => v.toFixed(0)});
+    $("t-cf").tBodies[0].innerHTML = v.rows.map(r => `<tr><td>${r.bullet ? "bullet" : num(Math.max(r.start, 0), 3)}</td><td>${num(r.end, 3)}</td><td>${r.P.toFixed(5)}</td><td>${num(r.Fstart)}</td><td>${num(r.Fend)}</td><td>${r.div ? num(r.div, 3) : ""}</td><td class="${signe(r.eqPV)}">${usd(r.eqPV)}</td><td class="${signe(r.fuPV)}">${usd(r.fuPV)}</td><td class="${signe(r.spPV)}">${usd(r.spPV)}</td></tr>`).join("");
+    etat("t-etat", `${$("t-nom").value} · ${num(q, 0)} shares · ${reset ? "resets" : "bullet"}${seas ? " · seasoned" : ""}`, "ok");
+  } catch (err) { etat("t-etat", err.message, "err"); }
+}
+document.querySelector("#trs .reglages").addEventListener("input", differe(trs, 250));
+
+// ================= FUTURES AND BASKETS =================
+const SPX = D1.marketFrom(DON, "SPX");
+const ANNEE0 = Date.UTC(2024, 0, 3);
+const troisiemeVendredi = (y, mo) => { const d = new Date(Date.UTC(y, mo, 1)); const off = (5 - d.getUTCDay() + 7) % 7; return Date.UTC(y, mo, 1 + off + 14); };
+const CONTRATS = [[2024, 2, "Mar-24"], [2024, 5, "Jun-24"], [2024, 8, "Sep-24"], [2024, 11, "Dec-24"], [2025, 2, "Mar-25"], [2025, 5, "Jun-25"], [2025, 11, "Dec-25"], [2026, 11, "Dec-26"]]
+  .map(([y, mo, nom]) => ({nom, T: (troisiemeVendredi(y, mo) - ANNEE0) / 864e5 / 365}));
+function futures() {
+  $("t-fut").tBodies[0].innerHTML = CONTRATS.map((c, i) => {
+    const F = SPX.forward(c.T);
+    return `<tr><td>${c.nom}</td><td>${c.T.toFixed(3)}</td><td>${num(F)}</td><td>${num(F - SPX.spot)}</td><td><input type="number" step="0.25" data-i="${i}" value="${F.toFixed(2)}"></td><td id="fr${i}"></td><td>${(100 * OIS.zero(c.T)).toFixed(3)} %</td><td id="fs${i}"></td><td>${(1e4 * D1.parSpread(SPX, c.T, 1 / c.T)).toFixed(2)}</td></tr>`;
+  }).join("");
+  CONTRATS.forEach((_, i) => majFut(i));
+}
+function majFut(i) {
+  const c = CONTRATS[i], inp = document.querySelector(`#t-fut input[data-i="${i}"]`), F = lireNombre(inp, NaN);
+  const R = D1.impliedRepoFromFutures(SPX, c.T, F);
+  $("fr" + i).textContent = isFinite(R) ? (100 * R).toFixed(3) + " %" : "—"; $("fs" + i).textContent = isFinite(R) ? (1e4 * (R - OIS.zero(c.T))).toFixed(2) : "—";
+}
+$("t-fut").addEventListener("input", ev => { if (ev.target.dataset.i != null) majFut(+ev.target.dataset.i); });
+const PANIER = {AAPL: 10, MSFT: 10, NVDA: 10, JPM: 10, XOM: 10, KO: 10, TSLA: 10, AMZN: 10, CVNA: 10, BYND: 10};
+$("b-noms").innerHTML = NOMS.map(n => `<label><input type="number" min="0" step="1" data-n="${n}" value="${PANIER[n] || 0}"> ${n}</label>`).join("");
+function panier() {
+  try {
+    const N = lireNombre($("b-not"), 1e8), T = lireNombre($("b-mat"), 1), f = +$("b-freq").value;
+    if (!(T > 0 && T <= 6)) throw new Error("maturity between 0 and 6 years");
+    const w = [...document.querySelectorAll("#b-noms input")].map(i => [i.dataset.n, lireNombre(i, 0)]).filter(([, v]) => v > 0);
+    const W = w.reduce((s, [, v]) => s + v, 0); if (!W) throw new Error("no weight");
+    let num1 = 0, den = 0, repo = 0;
+    const rows = w.map(([n, v]) => {
+      const m = D1.marketFrom(DON, n), q = v / W * N / m.spot, x = {quantity: q, maturity: T, freq: f, spread: 0}, pv = D1.priceTRS(m, x);
+      const r01 = D1.greeks(m, x).repo01; repo += r01; num1 += pv.annuity * pv.par; den += pv.annuity;
+      return {n, w: v / W, par: pv.par, ann: pv.annuity, r01};
+    });
+    const sb = num1 / den;
+    $("k-bpar").textContent = bpf(sb, 2); $("k-bpar-s").textContent = `${rows.length} names · equal weights would give ${bpf(rows.reduce((s, r) => s + r.par, 0) / rows.length, 1)}`;
+    $("k-brepo").textContent = usd(repo);
+    $("t-bas").tBodies[0].innerHTML = rows.map(r => `<tr><td>${r.n}</td><td>${(100 * r.w).toFixed(1)} %</td><td class="${signe(r.par)}">${(1e4 * r.par).toFixed(2)}</td><td class="${signe(r.par)}">${(1e4 * r.par * r.ann / den).toFixed(2)}</td><td>${usd(r.r01)}</td></tr>`).join("");
+    Graphe.tracer($("g-bas"), {series: [{nom: "contribution (bp)", x: rows.map((_, i) => i + 1), y: rows.map(r => 1e4 * r.par * r.ann / den), type: "barres", couleur: "c1"}],
+      xlab: rows.map(r => r.n).join(" · "), ylab: "bp", zero: true, xfmt: v => (rows[Math.round(v) - 1] || {}).n || "", yfmt: v => v.toFixed(0)});
+    etat("b-etat", "ok", "ok");
+  } catch (err) { etat("b-etat", err.message, "err"); }
+}
+document.querySelector("#futures .reglages").addEventListener("input", differe(panier, 250));
+$("b-sans").onclick = () => { document.querySelector('#b-noms input[data-n="BYND"]').value = 0; panier(); };
+
+// ================= CANCELLABLE =================
+$("cn-nom").textContent = DON.cancellable_name;
+$("n-cal").innerHTML = Object.keys(DON.cir).map(s => `<option value="${s}"${s === "0.4" ? " selected" : ""}>σ = ${s}</option>`).join("");
+const majCal = () => { const c = DON.cir[$("n-cal").value]; $("n-x0").value = c.x0.toFixed(5); $("n-k").value = c.kappa.toFixed(4); $("n-th").value = c.theta.toFixed(5); $("n-sig").value = c.sigma; };
+$("n-cal").onchange = majCal; majCal();
+$("n-par").onchange = () => { $("n-spr").disabled = $("n-par").checked; };
+let cancFait = false;
+async function canc() {
+  const e = {mat: lireNombre($("n-mat"), 2), freq: +$("n-freq").value, holder: $("n-hold").value, spread: $("n-par").checked ? null : lireNombre($("n-spr"), 0) * 1e-4,
+    p: {x0: lireNombre($("n-x0"), NaN), kappa: lireNombre($("n-k"), NaN), theta: lireNombre($("n-th"), NaN), sigma: lireNombre($("n-sig"), NaN)},
+    nx: Math.round(lireNombre($("n-nx"), 300)), np: Math.round(lireNombre($("n-np"), 40000)), seed: Math.round(lireNombre($("n-seed"), 7))};
+  const p = e.p;
+  if (!(p.x0 >= 0 && p.kappa > 0 && p.theta > 0 && p.sigma > 0)) { etat("n-etat", "CIR parameters: x₀ ≥ 0, κ, θ, σ > 0", "err"); return; }
+  if (!(e.mat > 0 && e.mat <= 5)) { etat("n-etat", "maturity between 0 and 5 years", "err"); return; }
+  if (!(e.nx >= 50 && e.nx <= 2000 && e.np >= 1000 && e.np <= 400000)) { etat("n-etat", "grid 50–2000, paths 1,000–400,000", "err"); return; }
+  $("n-go").disabled = true; etat("n-etat", "Computing…"); const t0 = Date.now();
+  const m = await demander("canc", e);
+  $("n-go").disabled = false;
+  if (!m.ok) { etat("n-etat", m.msg, "err"); return; }
+  cancFait = true;
+  const r = m.res, sgn = e.holder === "receiver" ? "receiver" : "payer";
+  $("k-npde").textContent = (1e4 * r.right).toFixed(2) + " × 10⁻⁴"; $("k-npde-s").textContent = `${sgn}'s right · ${bpf(r.right / r.ann)} running`;
+  $("k-nmc").textContent = (1e4 * r.mcRight).toFixed(2) + " × 10⁻⁴"; $("k-nmc-s").textContent = `± ${(1.96e4 * r.mc.se).toFixed(2)} (95 %) · gap to PDE ${((r.mc.value - r.rightRaw) / r.mc.se).toFixed(1)} s.e.`;
+  $("k-nfair").textContent = bpf(r.fairRight); $("k-nfair-s").textContent = `plain swap ${bpf(r.fairPlain)} · spread used ${bpf(r.s)}`;
+  const xmax = Math.min(r.xs[r.xs.length - 1], Math.max(4 * p.theta, 3 * p.x0, 0.3)), k = r.xs.findIndex(x => x > xmax);
+  const xs = r.xs.slice(0, k < 0 ? undefined : k), all = r.Ur.slice(0, xs.length).concat(r.Up.slice(0, xs.length));
+  Graphe.tracer($("g-nU"), {series: [{nom: "with the right", x: xs.map(x => 100 * x), y: r.Ur.slice(0, xs.length), couleur: "c1", epaisseur: 2.5},
+    {nom: "plain swap", x: xs.map(x => 100 * x), y: r.Up.slice(0, xs.length), couleur: "c4", tirets: true, epaisseur: 2},
+    {nom: "x₀", x: [100 * p.x0, 100 * p.x0], y: [Math.min(...all), Math.max(...all)], couleur: "c3", tirets: true, epaisseur: 1}],
+    xlab: "specialness x (%)", ylab: "value per unit notional", zero: true, yfmt: v => v.toFixed(3)});
+  const d = DON.names[DON.cancellable_name];
+  Graphe.tracer($("g-ncal"), {series: [{nom: "implied fee over GC", x: d.repo.t, y: d.repo.b.map(b => 100 * (b - DON.b_gc)), type: "points", rayon: 3, couleur: "c1"},
+    {nom: "CIR", x: r.T, y: r.cir.map(v => 100 * v), couleur: "c5", epaisseur: 2.5}], xlab: "maturity (years)", ylab: "fee (%)", yfmt: v => v.toFixed(1)});
+  etat("n-etat", `Done in ${((Date.now() - t0) / 1000).toFixed(1)} s`, "ok");
+}
+$("n-go").onclick = canc;
+document.addEventListener("vue", ev => { if (ev.detail === "canc" && !cancFait) canc(); });
+
+// ================= SECURITIES LENDING =================
+const SL = DON.seclending, PN = Object.keys(SL.supply);
+const livre = {};
+for (const n of PN) livre[n] = {lend: SL.supply[n].lendable / 1e6, u: SL.supply[n].util, inv: SL.firm_inventory[n] || 0, lg: 0, sh: 0};
+for (const t of SL.book) livre[t.name][t.client_long ? "lg" : "sh"] += t.shares;
+$("t-livre").tBodies[0].innerHTML = PN.map(n => `<tr><td>${n}</td><td>${num(DON.names[n].spot)}</td><td>${(1e4 * SL.supply[n].fee).toFixed(0)}</td>` +
+  ["lend", "u", "inv", "lg", "sh"].map(k => `<td><input type="number" data-n="${n}" data-k="${k}" value="${livre[n][k]}" step="${k === "u" ? 0.05 : k === "lend" ? 1 : 10000}"></td>`).join("") + "</tr>").join("");
+remplir("p-nom", PN, "BYND");
+function pret() {
+  try {
+    document.querySelectorAll("#t-livre input").forEach(i => { livre[i.dataset.n][i.dataset.k] = lireNombre(i, 0); });
+    const gc = lireNombre($("p-gc"), 25) * 1e-4, pw = lireNombre($("p-pow"), 1.5), limTxt = $("p-lim").value.trim(), lim = limTxt === "" ? Infinity : lireNombre($("p-lim"), Infinity);
+    const stocks = {}, demand = {};
+    for (const n of PN) {
+      const L = livre[n]; if (!(L.u > 0 && L.u < 0.99 && L.lend > 0)) throw new Error(`${n}: utilisation in (0, 0.99), lendable > 0`);
+      const net = L.lg - L.sh;
+      stocks[n] = {price: DON.names[n].spot, lendable: L.lend * 1e6, onLoan: L.lend * 1e6 * L.u, fee: D1.feeCurve(gc, Math.max(SL.supply[n].fee, gc), L.u, pw), inventory: L.inv + Math.max(net, 0)};
+      if (net < 0) demand[n] = -net;
+    }
+    const a = D1.allocate(stocks, demand, lim);
+    let cost = 0, rev = 0, fails = 0, naive = 0;
+    $("t-alloc").tBodies[0].innerHTML = PN.map(n => {
+      const o = a[n], s = stocks[n], c = o.borrowed.reduce((t, [x, f]) => t + x * f, 0) * s.price, L = livre[n];
+      const nv = L.sh * s.price * s.fee(L.u + 0.5 * L.sh / (L.lend * 1e6));
+      cost += c; naive += nv; rev += o.lentOut * o.lendFee * s.price; fails += o.unfilled * s.price;
+      return `<tr><td>${n}</td><td>${num(o.demand, 0)}</td><td>${num(o.internal, 0)}</td><td>${num(o.street, 0)}</td><td>${(1e4 * o.streetFee).toFixed(0)}</td><td>${usd(c)}</td><td>${usd(nv)}</td><td class="${o.unfilled > 0 ? "neg" : ""}">${num(o.unfilled, 0)}</td></tr>`;
+    }).join("");
+    $("k-pcost").textContent = usd(cost); $("k-pcost-s").textContent = `${usd(naive)} if every client short were borrowed separately`;
+    $("k-prev").textContent = usd(rev); $("k-pfail").textContent = usd(fails); $("k-pfail-s").textContent = isFinite(lim) ? `value not borrowed under the ${usd(lim)} limit` : "no limit";
+    const n = $("p-nom").value, s = stocks[n], o = a[n], us = tab(0, 0.98, 98), L = livre[n];
+    const u1 = Math.min((s.onLoan + o.street) / s.lendable, 0.99);
+    $("t-fee").textContent = `Fee curve of ${n}`;
+    Graphe.tracer($("g-fee"), {series: [{nom: "fee(u)", x: us.map(u => 100 * u), y: us.map(u => 1e4 * s.fee(u)), couleur: "c1", epaisseur: 2.5},
+      {nom: "market utilisation", x: [100 * L.u], y: [1e4 * s.fee(L.u)], type: "points", rayon: 5, couleur: "c3"},
+      {nom: "after the desk's borrow", x: [100 * u1], y: [1e4 * s.fee(u1)], type: "points", rayon: 5, couleur: "c5"}],
+      xlab: "utilisation (%)", ylab: "fee (bp)", yfmt: v => v.toFixed(0), ymax: 1e4 * s.fee(Math.max(0.95, u1 + 0.02))});
+    etat("p-etat", "Allocation: inventory, then the cheapest street tranches", "ok");
+  } catch (err) { etat("p-etat", err.message, "err"); }
+}
+document.querySelector("#pret").addEventListener("input", differe(pret, 250));
+$("p-nom").onchange = pret;
+
+// ================= HEDGE AND TAXES =================
+remplir("s-nom", NOMS, "XOM");
+const strat = () => ({w: lireNombre($("s-w"), 0.5), fSpread: lireNombre($("s-f"), 40) * 1e-4, haircut: lireNombre($("s-a"), 0.05), fee: lireNombre($("s-l"), 0) * 1e-4,
+  rhoB: lireNombre($("s-rb"), 0.05), rhoI: lireNombre($("s-ri"), 0.15), rhoT: lireNombre($("s-rt"), 0), tau: lireNombre($("s-tau"), 10) * 1e-4, sigma: lireNombre($("s-vol"), 0.25)});
+function strategies() {
+  try {
+    const n = $("s-nom").value, m = D1.marketFrom(DON, n), T = lireNombre($("s-mat"), 1), s = strat();
+    if (!(T >= 0.25 && T <= 5)) throw new Error("maturity between 0.25 and 5 years");
+    const r = D1.gpsPar(m, T, 4, s);
+    $("k-sK").textContent = bpf(r.K); $("k-sK-s").textContent = `carry ${bpf(r.carry)} · dividends ${bpf(r.dividends)} · tax ${bpf(r.tobin)} · ρ = ${r.rho.toFixed(3)}`;
+    $("k-smkt").textContent = bpf(D1.parSpread(m, T, 4)); const fee = Math.max(new D1.RepoCurve(DON.names[n].repo.t, DON.names[n].repo.b).avg(T) - DON.b_gc, 0);
+    $("k-smkt-s").textContent = `implied fee over GC ${bpf(fee)}; the gap to stock lending at that fee is the box–OIS basis`;
+    const rhos = tab(0, 0.3, 12), ws = [0, 0.25, 0.5, 0.75, 1], cols = ["c1", "c2", "c3", "c4", "c5"];
+    Graphe.tracer($("g-s1"), {series: ws.map((w, i) => ({nom: `w = ${w}`, x: rhos.map(v => 100 * v), y: rhos.map(rb => 1e4 * D1.gpsPar(m, T, 4, Object.assign({}, s, {w, rhoB: rb})).K), couleur: cols[i], epaisseur: 2, marqueurs: true})),
+      xlab: "ρ_B (%)", ylab: "K (bp)", yfmt: v => v.toFixed(0)});
+    const wl = tab(0, 1, 10), rbs = [0, 0.1, 0.15, 0.3];
+    Graphe.tracer($("g-s2"), {series: rbs.map((rb, i) => ({nom: `ρ_B = ${100 * rb} %`, x: wl, y: wl.map(w => 1e4 * D1.gpsPar(m, T, 4, Object.assign({}, s, {w, rhoB: rb})).K), couleur: cols[i], epaisseur: 2})),
+      xlab: "w (stock lending weight)", ylab: "K (bp)", yfmt: v => v.toFixed(0)});
+    etat("s-etat", `${n}, ${T} year(s), quarterly`, "ok");
+  } catch (err) { etat("s-etat", err.message, "err"); }
+}
+document.querySelector("#strat .reglages").addEventListener("input", differe(strategies, 250));
+$("s-nom").onchange = strategies;
+$("s-mkt").onclick = () => {
+  const n = $("s-nom").value, T = lireNombre($("s-mat"), 1), fee = Math.max(new D1.RepoCurve(DON.names[n].repo.t, DON.names[n].repo.b).avg(T) - DON.b_gc, 0);
+  Object.entries({"s-w": 1, "s-f": 0, "s-a": 0, "s-l": (1e4 * fee).toFixed(1), "s-rb": 0, "s-ri": 0, "s-rt": 0, "s-tau": 0}).forEach(([k, v]) => { $(k).value = v; });
+  strategies();
+};
+
+// ================= COLLATERAL =================
+const LOU = {"none,true": -0.7577, "none,false": 0.3509, "margin,true": -0.5742, "margin,false": 0.5384, "csa,true": -0.5701, "csa,false": 0.5701};
+let xvaFait = false;
+async function xva() {
+  const L = id => lireNombre($(id), NaN), S = L("x-S");
+  const x = {S0: S, M0: S, sigma: L("x-sig"), T: L("x-T"), r: L("x-r"), rs: L("x-rs"), q: L("x-q"), rf: L("x-rf"), rb: L("x-rb"), rc: L("x-rc"), sb: L("x-sb"), sc: L("x-sc")};
+  const n = Math.round(L("x-n"));
+  if (Object.values(x).some(v => !isFinite(v)) || !(x.sigma > 0 && x.T > 0 && S > 0)) { etat("x-etat", "invalid inputs", "err"); return; }
+  if (!(n >= 50 && n <= 800)) { etat("x-etat", "grid between 50 and 800", "err"); return; }
+  $("x-go").disabled = true; etat("x-etat", "Computing…"); const t0 = Date.now();
+  const m = await demander("xva", {x, n});
+  $("x-go").disabled = false;
+  if (!m.ok) { etat("x-etat", m.msg, "err"); return; }
+  xvaFait = true;
+  const nomC = {csa: "CSA", none: "no CSA", margin: "margin"};
+  $("t-xva").tBodies[0].innerHTML = m.res.rows.map(({coll, payer, r}) => {
+    const U = r.vstar - r.v, s = r.cva - r.dva + r.cfa - r.dfa;
+    return `<tr><td>${payer ? "payer" : "receiver"} · ${nomC[coll]}</td><td class="${signe(r.v)}">${r.v.toFixed(4)}</td><td>${r.vstar.toFixed(4)}</td><td>${r.cva.toFixed(4)}</td><td>${r.dva.toFixed(4)}</td><td>${r.cfa.toFixed(4)}</td><td>${r.dfa.toFixed(4)}</td><td>${U.toFixed(4)}</td><td>${s.toFixed(4)}</td><td>${LOU[coll + "," + payer].toFixed(4)}</td></tr>`;
+  }).join("");
+  const c = m.res;
+  Graphe.tracer($("g-xva"), {series: [{nom: "payer, no CSA", x: c.sig.map(s => 100 * s), y: c.curve.map(v => v[0]), couleur: "c4", marqueurs: true, epaisseur: 2},
+    {nom: "receiver, no CSA", x: c.sig.map(s => 100 * s), y: c.curve.map(v => v[1]), couleur: "c1", marqueurs: true, epaisseur: 2}], xlab: "σ (%)", ylab: "V", zero: true, yfmt: v => v.toFixed(2)});
+  etat("x-etat", `Done in ${((Date.now() - t0) / 1000).toFixed(1)} s · grid ${n} × ${n}`, "ok");
+}
+$("x-go").onclick = xva;
+$("x-25").onclick = () => { $("x-sig").value = 0.25; xva(); };
+document.addEventListener("vue", ev => { if (ev.detail === "xva" && !xvaFait) xva(); });
+
+// ---------- source code ----------
+const CODE = /*__CODE__*/;
+let codePret = false;
+document.addEventListener("vue", ev => { if (ev.detail === "code" && !codePret) { codePret = true; UI.lecteurCode($("code"), CODE, "__DEPOT__"); } });
+
+courbes(); tableNoms(); trs(); futures(); panier(); pret(); strategies();
+</script>
+</body>
+</html>

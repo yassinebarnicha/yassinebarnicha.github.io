@@ -7,6 +7,7 @@ Home page of my projects and their online applications: **https://yassinebarnich
 | Home: all projects | https://yassinebarnicha.github.io/ | |
 | Bermudan swaptions under HJM (1 factor, 2 factors, 2 factors + stochastic volatility) | https://yassinebarnicha.github.io/swaptions-hjm/ | [PDF](swaptions-hjm/rapport/report.pdf) |
 | Lookback options | https://yassinebarnicha.github.io/options-lookback/ | [PDF](options-lookback/rapport/report.pdf) |
+| Delta One: repo curves, total return swaps and securities lending | https://yassinebarnicha.github.io/delta-one/ | [PDF](delta-one/rapport/report.pdf) |
 | Bitcoin option calibration (separate repository) | https://yassinebarnicha.github.io/calibration-btc-svjd/ | in its repository |
 
 Each page runs entirely in the browser, with no server and nothing to install, and shows the original code of the project
